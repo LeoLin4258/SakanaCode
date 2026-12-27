@@ -28,8 +28,9 @@ pub struct Entry {
     /// The text as it was sent.
     pub text: String,
     /// The files of the images sent with it: the k-th holds the image that
-    /// `[Image #k]` names in `text`.
-    pub images: Vec<PathBuf>,
+    /// `[Image #k]` names in `text`. Each comes with which copy of that marker
+    /// was the image's own, counted from 0.
+    pub images: Vec<(usize, PathBuf)>,
 }
 
 impl From<&str> for Entry {
@@ -288,7 +289,7 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let mut h = History::load(ws.path());
         let with = |file: &str| Entry {
-            images: vec![file.into()],
+            images: vec![(0, file.into())],
             ..Entry::from("[Image #1]")
         };
         h.remember(with("a.png"));

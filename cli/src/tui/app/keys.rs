@@ -323,6 +323,7 @@ impl App {
                 return;
             }
         }
+        let (copies, images): (Vec<_>, Vec<_>) = images.into_iter().unzip();
         let temp = std::env::temp_dir();
         let attachments = match clipboard_image::keep(&images, &temp, &self.cwd, &self.session_id) {
             Ok(kept) => kept,
@@ -344,7 +345,7 @@ impl App {
             .collect();
         self.remember(Entry {
             text: text.clone(),
-            images: files.unwrap_or_default(),
+            images: copies.into_iter().zip(files.unwrap_or_default()).collect(),
         });
         self.send(text, attachments, is_cmd);
     }
@@ -474,7 +475,7 @@ impl App {
         if !entry
             .images
             .iter()
-            .all(|file| clipboard_image::is_kept(file))
+            .all(|(_, file)| clipboard_image::is_kept(file))
         {
             entry.images.clear();
         }
@@ -1277,9 +1278,40 @@ mod tests {
                 app.on_term_event(key);
             }
             assert_eq!(app.composer.text, text);
-            assert_eq!(image_chips(&mut app), ["[Image #1]", "[Image #2]"]);
+            assert_eq!(image_chips(&mut app), ["[Image #2]", "[Image #1]"]);
             app.on_term_event(k(KeyCode::Enter));
             assert_eq!(received_nth(&convo, &ws, 1, text).await, sent(&["a", "b"]));
+        }
+    }
+
+    /// A copy typed by hand is text again after a recall and after the
+    /// editor, so deleting into it takes no image along.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_typed_copy_of_a_marker_stays_text_after_recall_and_the_editor() {
+        for recalled in [true, false] {
+            let (mut app, convo, ws) = mk_live_ws();
+            typ(&mut app, "[Image #1] is the target: ");
+            paste_png(&mut app, "a");
+            typ(&mut app, " vs ");
+            paste_png(&mut app, "b");
+            if recalled {
+                app.on_term_event(k(KeyCode::Enter));
+                let sent = "[Image #1] is the target: [Image #1] vs [Image #2]";
+                received(&convo, &ws, sent).await;
+                stop(&mut app);
+                app.on_term_event(k(KeyCode::Up));
+            } else {
+                edit_with(&mut app, "true");
+            }
+
+            app.on_term_event(k(KeyCode::Home));
+            app.on_term_event(k(KeyCode::Delete));
+            let text = "Image #1] is the target: [Image #1] vs [Image #2]";
+            assert_eq!(app.composer.text, text);
+            app.on_term_event(k(KeyCode::Enter));
+            let n = usize::from(recalled);
+            assert_eq!(received_nth(&convo, &ws, n, text).await, sent(&["a", "b"]));
         }
     }
 
