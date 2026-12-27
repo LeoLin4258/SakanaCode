@@ -18,6 +18,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::super::{theme, ui};
 use super::composer::{Composer, Edit};
 use super::App;
+use crate::history::Entry;
 
 /// An open search: what was typed, and the prompts it finds.
 #[derive(Clone, Debug, Default)]
@@ -32,13 +33,13 @@ pub(super) struct HistorySearch {
 
 impl HistorySearch {
     /// Recompute the matches for the current query and select the newest.
-    fn refilter(&mut self, entries: &[String]) {
+    fn refilter(&mut self, entries: &[Entry]) {
         let mut seen = HashSet::new();
         self.matches = entries
             .iter()
             .enumerate()
             .rev()
-            .filter_map(|(at, entry)| Some((at, self.hit(entry)?)))
+            .filter_map(|(at, entry)| Some((at, self.hit(&entry.text)?)))
             .filter(|(at, _)| seen.insert(&entries[*at]))
             .collect();
         self.selected = 0;
@@ -152,7 +153,7 @@ impl App {
                 if let Some((at, _)) = search.matches.get(search.selected) {
                     let entry = self.history.entries()[*at].clone();
                     self.history_search = None;
-                    self.set_composer(entry);
+                    self.recall(entry);
                 }
             }
             _ => {}
@@ -175,7 +176,7 @@ impl App {
         let search = self.history_search.as_ref()?;
         let (at, hit) = search.matches.get(search.selected)?;
         let mut shown = Composer::new();
-        shown.text = self.history.entries()[*at].clone();
+        shown.text = self.history.entries()[*at].text.clone();
         // The view scrolls to the cursor. On the hit's last character, it
         // brings a hit that wraps into view whole.
         shown.cursor = shown.text[hit.clone()]
@@ -201,7 +202,7 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let mut history = crate::history::History::load(ws.path());
         for prompt in prompts {
-            history.remember(prompt);
+            history.remember(*prompt);
         }
         (mk_in(ws.path().to_path_buf()), ws)
     }

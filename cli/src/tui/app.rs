@@ -653,6 +653,30 @@ pub(crate) mod test_support {
     pub(crate) fn paste_png(app: &mut App, tag: &str) {
         ctrl_v(app, Ok(Some(png(tag))));
     }
+    /// The image markers on screen that are painted as chips, in order.
+    pub(crate) fn image_chips(app: &mut App) -> Vec<String> {
+        let area = ratatui::layout::Rect::new(0, 0, 80, app.tail_height(80, u16::MAX));
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        app.render_tail_into(&mut buf);
+        let muted = crate::tui::theme::muted();
+        let muted: String = buf
+            .content()
+            .iter()
+            .map(|cell| {
+                if cell.fg == muted {
+                    cell.symbol()
+                } else {
+                    "\n"
+                }
+            })
+            .collect();
+        muted
+            .lines()
+            .flat_map(|run| run.split_inclusive(']'))
+            .filter(|run| run.starts_with("[Image #"))
+            .map(str::to_owned)
+            .collect()
+    }
     /// The in-flight submission id — tests outside the `app` module need it
     /// to address terminal events at the real turn.
     pub(crate) fn turn_id(app: &App) -> Option<String> {

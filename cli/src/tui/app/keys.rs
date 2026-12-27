@@ -5,16 +5,18 @@
 //! `slash` module.
 
 use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use sakanacode_core::attachments;
 use sakanacode_core::protocol::Attachment;
 use sakanacode_core::session::client::UserInputOptions;
 use sakanacode_core::transcript::new_session_id;
 
-use super::composer::Edit;
+use super::composer::{Edit, Message};
 use super::modal::Panel;
 use super::op::{Operation, TurnState};
 use super::slash;
 use super::{App, Block, Request};
-use crate::tui::clipboard_image::{self, Png};
+use crate::history::{Entry, Next};
+use crate::tui::clipboard_image::{self, Image, Png};
 
 impl Edit {
     /// The editing keymap: every chord that edits the composer, and nothing
@@ -283,7 +285,7 @@ impl App {
     pub fn paste_image(&mut self, read: Result<Option<Png>, String>) {
         match read {
             Ok(Some(image)) => {
-                self.composer.paste_image(image);
+                self.composer.paste_image(Image::Pasted(image));
                 self.palette_selected = 0;
             }
             // A line of the transcript, not the words line: that one shows a
@@ -295,8 +297,7 @@ impl App {
     }
 
     pub(super) fn submit(&mut self) {
-        let (text, images) = self.composer.message();
-        let text = text.trim().to_string();
+        let Message { text, images } = self.composer.message();
         if text.is_empty() {
             return;
         }
@@ -307,8 +308,7 @@ impl App {
         if let Some((name, args)) = slash::parse(&text) {
             is_cmd = slash::extension_command(&name, &self.ext_cmds).is_some();
             if !is_cmd {
-                // A built-in takes text and clears the draft, and `Up` brings
-                // back text alone: the image would be gone for good.
+                // A built-in takes text alone, and would drop the image.
                 if !images.is_empty() {
                     self.note(format!(
                         "· /{name} is no command that takes an image, so it was not run. The draft is kept."
@@ -317,13 +317,13 @@ impl App {
                 }
                 // Recorded like any other line: a shell's history keeps its
                 // commands too, and `/model` is as worth recalling as a prompt.
-                self.remember(&text);
+                self.remember(text.as_str().into());
                 self.composer.clear_submitted();
                 self.run_slash(&name, &args);
                 return;
             }
         }
-        let recall = self.recall(is_cmd);
+        let (markers, images): (Vec<_>, Vec<_>) = images.into_iter().unzip();
         let temp = std::env::temp_dir();
         let attachments = match clipboard_image::keep(&images, &temp, &self.cwd, &self.session_id) {
             Ok(kept) => kept,
@@ -335,21 +335,16 @@ impl App {
             }
         };
         self.composer.clear_submitted();
-        if let Some(recall) = recall {
-            self.remember(&recall);
-        }
+        // The session has the images now, so history names its files instead
+        // of holding every image of the run in memory.
+        let files = attachments
+            .iter()
+            .filter_map(|kept| attachments::resolve(&self.cwd, &self.session_id, kept));
+        self.remember(Entry {
+            text: text.clone(),
+            images: markers.into_iter().zip(files).collect(),
+        });
         self.send(text, attachments, is_cmd);
-    }
-
-    /// What history keeps of the draft being sent: its text without the
-    /// images.
-    ///
-    /// `None` for a prompt that reads as a command that way.
-    fn recall(&self, is_cmd: bool) -> Option<String> {
-        // History holds text alone. Recalled, a prompt that reads as a
-        // command would run as one.
-        let text = self.composer.expanded().trim().to_string();
-        (is_cmd || slash::parse(&text).is_none()).then_some(text)
     }
 
     /// Send a message with its kept files, optionally marked as a middleware
@@ -390,9 +385,9 @@ impl App {
     }
 
     /// Write the external editor's text back into the composer, ready to edit
-    /// and send with Enter.
+    /// and send with Enter. The images whose markers it still holds stay.
     pub fn set_composer(&mut self, text: String) {
-        self.composer.set(text);
+        self.composer.set_edited(text);
         self.palette_selected = 0;
     }
 
@@ -463,30 +458,52 @@ impl App {
 
     /// Record a submitted prompt for `Up`, here and in the next session. A
     /// read-only workspace still gets a working session; it is told once.
-    fn remember(&mut self, text: &str) {
-        // A prompt of images alone has no text to recall.
-        if text.is_empty() {
-            return;
-        }
-        if let Some(e) = self.history.remember(text) {
+    fn remember(&mut self, entry: Entry) {
+        if let Some(e) = self.history.remember(entry) {
             self.commit(Block::Raw(format!("· Prompt history not saved: {e}")));
         }
     }
 
+    /// Put a past prompt into the composer, with its images as long as every
+    /// one of them can still be read, else as plain text.
+    pub(super) fn recall(&mut self, mut entry: Entry) {
+        // Not the readable ones alone: sending numbers them from 1 again, and
+        // the words of a marker that names nothing could then name another's.
+        if !entry
+            .images
+            .iter()
+            .all(|(_, file)| clipboard_image::is_kept(file))
+        {
+            entry.images.clear();
+        }
+        self.composer.recall(entry);
+        self.palette_selected = 0;
+    }
+
     /// `Up` at the buffer's top line: the previous matching prompt.
     fn history_prev(&mut self) {
-        if let Some(entry) = self.history.prev(&self.composer.text) {
-            self.composer.set(entry.to_string());
-            self.palette_selected = 0;
+        let starts = !self.history.walking();
+        if let Some(entry) = self.history.prev(&self.composer.text).cloned() {
+            if starts {
+                self.composer.set_aside();
+            }
+            self.recall(entry);
         }
     }
 
     /// `Down` at the buffer's bottom line: the next matching prompt, or the
     /// draft the walk interrupted.
     fn history_next(&mut self) {
-        if let Some(entry) = self.history.next() {
-            self.composer.set(entry);
-            self.palette_selected = 0;
+        match self.history.next() {
+            Some(Next::Prompt(entry)) => {
+                let entry = entry.clone();
+                self.recall(entry);
+            }
+            Some(Next::Draft) => {
+                self.composer.take_back();
+                self.palette_selected = 0;
+            }
+            None => {}
         }
     }
 }
@@ -497,7 +514,6 @@ mod tests {
     use super::super::slash;
     use super::super::test_support::*;
     use super::*;
-    use sakanacode_core::attachments;
     use sakanacode_core::session::client::Conversation;
     use sakanacode_core::transcript::{self, Record};
 
@@ -933,12 +949,25 @@ mod tests {
         ws: &tempfile::TempDir,
         text: &str,
     ) -> Vec<(String, Png)> {
+        received_nth(convo, ws, 0, text).await
+    }
+
+    /// [`received`] with the `n`-th message, from 0, which is `text`.
+    async fn received_nth(
+        convo: &Conversation,
+        ws: &tempfile::TempDir,
+        n: usize,
+        text: &str,
+    ) -> Vec<(String, Png)> {
         for _ in 0..1000 {
             let records = transcript::read_records(convo.transcript_path()).unwrap_or_default();
-            let message = records.into_iter().find_map(|record| match record {
-                Record::Message { message, .. } if message.role == "user" => Some(message),
-                _ => None,
-            });
+            let message = records
+                .into_iter()
+                .filter_map(|record| match record {
+                    Record::Message { message, .. } if message.role == "user" => Some(message),
+                    _ => None,
+                })
+                .nth(n);
             if let Some(message) = message {
                 assert_eq!(message.content.as_deref(), Some(text));
                 return message
@@ -955,6 +984,27 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("the session never received {text:?}");
+    }
+
+    /// Stop the running turn, so that the next message starts its own.
+    fn stop(app: &mut App) {
+        app.on_term_event(k(KeyCode::Esc));
+        app.op = Operation::Idle(None);
+    }
+
+    /// The names and tags `received` gives for images sent in this order.
+    fn sent(tags: &[&str]) -> Vec<(String, Png)> {
+        let named = |(i, tag): (usize, &&str)| (format!("image-{}.png", i + 1), png(tag));
+        tags.iter().enumerate().map(named).collect()
+    }
+
+    /// The text of every prompt in the history.
+    fn recorded(app: &App) -> Vec<&str> {
+        app.history
+            .entries()
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect()
     }
 
     fn kept_files(ws: &tempfile::TempDir) -> usize {
@@ -1144,24 +1194,274 @@ mod tests {
         assert_eq!(kept_files(&ws), 1);
     }
 
+    /// Both ways back to a sent prompt bring its images along. The words of a
+    /// marker typed by hand in front of the real one stay words.
     #[tokio::test]
-    async fn an_image_is_left_out_where_only_text_goes() {
+    async fn a_recalled_prompt_sends_its_images_again() {
+        for keys in [
+            vec![k(KeyCode::Up)],
+            vec![ctrl('r'), k(KeyCode::Char('v')), k(KeyCode::Enter)],
+        ] {
+            let (mut app, convo, ws) = mk_live_ws();
+            typ(&mut app, "  [Image #1] is typed: ");
+            paste_png(&mut app, "after");
+            app.on_term_event(k(KeyCode::Left));
+            paste_png(&mut app, "before");
+            typ(&mut app, " vs ");
+            let text = "[Image #1] is typed: [Image #1] vs [Image #2]";
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(
+                received(&convo, &ws, text).await,
+                sent(&["before", "after"])
+            );
+            assert_eq!(recorded(&app), [text]);
+            stop(&mut app);
+
+            for key in keys {
+                app.on_term_event(key);
+            }
+            assert_eq!(app.composer.text, text);
+            assert_eq!(image_chips(&mut app), ["[Image #1]", "[Image #2]"]);
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(
+                received_nth(&convo, &ws, 1, text).await,
+                sent(&["before", "after"])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_image_alone_is_recalled_and_deletes_as_one_unit() {
         let (mut app, _ws) = mk_ws();
-        typ(&mut app, "see this ");
         paste_png(&mut app, "a");
+        send(&mut app, "");
+        assert_eq!(recorded(&app), ["[Image #1]"]);
+
+        app.on_term_event(k(KeyCode::Up));
+        assert_eq!(image_chips(&mut app), ["[Image #1]"]);
+        app.on_term_event(k(KeyCode::Backspace));
+        assert!(app.composer.is_empty());
+    }
+
+    /// Two prompts that read the same are two entries when their images
+    /// differ, for `Up` and for the search.
+    #[tokio::test]
+    async fn prompts_that_differ_in_their_image_alone_are_told_apart() {
+        for (keys, recalled) in [
+            (vec![k(KeyCode::Up)], "new"),
+            (vec![k(KeyCode::Up), k(KeyCode::Up)], "old"),
+            (vec![ctrl('r'), k(KeyCode::Enter)], "new"),
+            (vec![ctrl('r'), ctrl('r'), k(KeyCode::Enter)], "old"),
+        ] {
+            let (mut app, convo, ws) = mk_live_ws();
+            for (n, tag) in ["old", "new"].into_iter().enumerate() {
+                paste_png(&mut app, tag);
+                app.on_term_event(k(KeyCode::Enter));
+                received_nth(&convo, &ws, n, "[Image #1]").await;
+                stop(&mut app);
+            }
+            for key in keys {
+                app.on_term_event(key);
+            }
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(
+                received_nth(&convo, &ws, 2, "[Image #1]").await,
+                sent(&[recalled])
+            );
+        }
+    }
+
+    /// The draft keeps its own images across a walk over prompts with others.
+    #[tokio::test]
+    async fn the_walk_gives_the_draft_back_with_its_images() {
+        let (mut app, convo, ws) = mk_live_ws();
+        for (n, tag) in ["one", "two"].into_iter().enumerate() {
+            paste_png(&mut app, tag);
+            typ(&mut app, tag);
+            app.on_term_event(k(KeyCode::Enter));
+            received_nth(&convo, &ws, n, &format!("[Image #1]{tag}")).await;
+            stop(&mut app);
+        }
+        paste_png(&mut app, "draft");
+        app.on_term_event(k(KeyCode::Up));
+        app.on_term_event(k(KeyCode::Up));
+        assert_eq!(app.composer.text, "[Image #1]one");
+        app.on_term_event(k(KeyCode::Down));
+        assert_eq!(app.composer.text, "[Image #1]two");
+        app.on_term_event(k(KeyCode::Down));
+        assert_eq!(app.composer.text, "[Image #1]");
+
+        paste_png(&mut app, "more");
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(
+            received_nth(&convo, &ws, 2, "[Image #1][Image #2]").await,
+            sent(&["draft", "more"])
+        );
+    }
+
+    /// A recalled prompt takes another image, and goes to whichever session
+    /// runs by then, which gets a copy of its own.
+    #[tokio::test]
+    async fn a_recalled_image_moves_to_a_new_session() {
+        let ws = tempfile::tempdir().unwrap();
+        let (mut app, convo) = mk_live(ws.path().to_path_buf());
+        app.set_session_id("earlier-session-id".to_string());
+        paste_png(&mut app, "first");
+        send(&mut app, " and ");
+        let earlier = ws.path().join(".sakana/sessions/earlier-session-id.files");
+        assert_eq!(std::fs::read_dir(&earlier).unwrap().count(), 1);
+        drop(convo);
+
+        let (next, convo) = mk_live(ws.path().to_path_buf());
+        app.rebind(next.submitter);
+        app.set_session_id("test-session-id".to_string());
+        app.on_term_event(k(KeyCode::Up));
+        paste_png(&mut app, "second");
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(
+            received(&convo, &ws, "[Image #1] and[Image #2]").await,
+            sent(&["first", "second"])
+        );
+    }
+
+    /// The next run has the words, and nothing behind them.
+    #[tokio::test]
+    async fn a_prompt_of_an_earlier_run_comes_back_as_text() {
+        let (mut app, ws) = mk_ws();
+        typ(&mut app, "see ");
+        paste_png(&mut app, "a");
+        send(&mut app, "");
+        let file = std::fs::read_to_string(ws.path().join(".sakana/history.jsonl")).unwrap();
+        assert_eq!(file, "\"see [Image #1]\"\n");
+
+        let (mut next, convo) = mk_live(ws.path().to_path_buf());
+        next.on_term_event(k(KeyCode::Up));
+        assert_eq!(next.composer.text, "see [Image #1]");
+        assert_eq!(image_chips(&mut next), [""; 0]);
+        next.on_term_event(k(KeyCode::Enter));
+        assert_eq!(received(&convo, &ws, "see [Image #1]").await, []);
+    }
+
+    /// The prompt keeps no image of its own, so it is text once a file is
+    /// gone: all of it, or its other marker would be sent as number 1 too.
+    #[tokio::test]
+    async fn a_prompt_with_an_unreadable_image_comes_back_as_text() {
+        let (mut app, ws) = mk_ws();
+        paste_png(&mut app, "a");
+        paste_png(&mut app, "b");
+        send(&mut app, "");
+        let files = ws.path().join(".sakana/sessions/test-session-id.files");
+        let first = std::fs::read_dir(&files)
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .find(|path| path.to_str().unwrap().ends_with("image-1.png"))
+            .unwrap();
+        app.on_term_event(k(KeyCode::Up));
+        assert_eq!(image_chips(&mut app), ["[Image #1]", "[Image #2]"]);
+
+        // Gone while the prompt is in the composer: it is not sent without.
+        std::fs::remove_file(&first).unwrap();
+        app.on_term_event(k(KeyCode::Enter));
+        assert!(!app.is_busy());
+        assert_eq!(app.composer.text, "[Image #1][Image #2]");
+        assert!(matches!(
+            app.transcript.blocks(),
+            [.., Block::Raw(t)]
+                if t.starts_with("· Message not sent, an image could not be attached: ")
+        ));
+
+        app.on_term_event(ctrl('u'));
+        app.on_term_event(k(KeyCode::Up));
+        assert_eq!(app.composer.text, "[Image #1][Image #2]");
+        assert_eq!(image_chips(&mut app), [""; 0]);
+    }
+
+    /// Press Ctrl+G and let the shell command `editor` edit the draft, the way
+    /// `tui::run` does.
+    #[cfg(unix)]
+    fn edit_with(app: &mut App, editor: &str) {
+        use crate::tui::editor::{open_editor_with, Outcome};
+
+        app.on_term_event(ctrl('g'));
+        let Some(Request::Edit(seed)) = app.take_request() else {
+            panic!("no editor was asked for");
+        };
+        match open_editor_with(editor, &seed) {
+            Outcome::Edited(text) => app.set_composer(text),
+            Outcome::Aborted(note) => app.note(note),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_image_survives_the_editor_as_long_as_its_marker_does() {
+        // (what the editor writes, the chips, the images sent)
+        type Case = (
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let cases: [Case; 5] = [
+            // Moved apart, with the number kept.
+            (
+                "[Image #3] over [Image #1] and [Image #2]",
+                &["[Image #3]", "[Image #1]", "[Image #2]"],
+                &["c", "a", "b"],
+            ),
+            // One deleted, one changed.
+            ("only [Image #2] [Image 1]", &["[Image #2]"], &["b"]),
+            // Twice: the first is the live one.
+            (
+                "[Image #3] [Image #1] [Image #3]",
+                &["[Image #3]", "[Image #1]"],
+                &["c", "a"],
+            ),
+            // A number the draft does not have.
+            ("[Image #4] [Image #10]", &[], &[]),
+            ("no image", &[], &[]),
+        ];
+        for (edited, chips, tags) in cases {
+            let (mut app, convo, ws) = mk_live_ws();
+            for tag in ["a", "b", "c"] {
+                paste_png(&mut app, tag);
+            }
+            edit_with(&mut app, &format!("printf '{edited}' >"));
+            assert_eq!(app.composer.text, edited);
+            assert_eq!(image_chips(&mut app), chips, "{edited}");
+
+            app.on_term_event(k(KeyCode::Enter));
+            let text = recorded(&app)[0].to_string();
+            assert_eq!(received(&convo, &ws, &text).await, sent(tags), "{edited}");
+        }
+    }
+
+    /// The editor gets a text paste as its content and a marker as it reads,
+    /// the number of a deleted one before it included.
+    #[tokio::test]
+    async fn the_editor_gets_the_markers_as_text() {
+        let mut app = mk();
+        paste_png(&mut app, "gone");
+        paste_png(&mut app, "b");
+        app.on_term_event(k(KeyCode::Left));
+        app.on_term_event(k(KeyCode::Backspace));
+        let large = ["line"; 12].join("\n");
+        app.on_term_event(CtEvent::Paste(large.clone()));
         app.on_term_event(ctrl('g'));
         assert_eq!(
             app.take_request(),
-            Some(Request::Edit("see this ".to_owned()))
+            Some(Request::Edit(format!("{large}[Image #2]")))
         );
-        app.on_term_event(k(KeyCode::Enter));
-        assert_eq!(app.history.entries(), ["see this"]);
+    }
 
-        app.op = Operation::Idle(None);
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_editor_leaves_the_images_in_the_draft() {
+        let mut app = mk();
+        typ(&mut app, "see ");
         paste_png(&mut app, "a");
-        app.on_term_event(k(KeyCode::Enter));
-        assert!(app.composer.is_empty());
-        assert_eq!(app.history.entries(), ["see this"]);
+        edit_with(&mut app, "false");
+        assert_eq!(app.composer.text, "see [Image #1]");
+        assert_eq!(image_chips(&mut app), ["[Image #1]"]);
     }
 
     #[tokio::test]
@@ -1179,7 +1479,7 @@ mod tests {
             app.on_term_event(k(KeyCode::Enter));
 
             assert_eq!(app.composer.text, draft);
-            assert_eq!(app.composer.message().1, [png("a")]);
+            assert_eq!(image_chips(&mut app), ["[Image #1]"]);
             assert!(matches!(
                 app.transcript.blocks(),
                 [.., Block::Raw(t)] if *t == format!("· /{name} is no command that takes an image, so it was not run. The draft is kept.")
@@ -1191,17 +1491,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_prompt_that_reads_as_a_command_without_its_image_is_not_recalled() {
+    async fn a_command_after_an_image_is_a_prompt_when_recalled_too() {
         let (mut app, convo, ws) = mk_live_ws();
         paste_png(&mut app, "a");
         typ(&mut app, " /exit");
-        app.on_term_event(k(KeyCode::Enter));
-        assert_eq!(
-            received(&convo, &ws, "[Image #1] /exit").await,
-            [("image-1.png".to_owned(), png("a"))]
-        );
-        assert!(!app.should_quit);
-        assert!(app.history.entries().is_empty());
+        for n in 0..2 {
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(
+                received_nth(&convo, &ws, n, "[Image #1] /exit").await,
+                sent(&["a"])
+            );
+            assert!(!app.should_quit);
+            stop(&mut app);
+            app.on_term_event(k(KeyCode::Up));
+        }
     }
 
     /// The first Esc only arms and says so above the composer; the second

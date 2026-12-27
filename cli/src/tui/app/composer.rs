@@ -14,7 +14,8 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::tui::clipboard_image::Png;
+use crate::history::Entry;
+use crate::tui::clipboard_image::Image;
 
 /// Undo steps kept. A run of typing collapses into one, so this is deeper
 /// than it looks; the cap is only here to bound a long-lived buffer.
@@ -29,7 +30,18 @@ const PASTE_BLOCK_LINES: usize = 10;
 #[derive(Clone, Debug)]
 enum Pasted {
     Text(String),
-    Image(Png),
+    /// An image and the number in its marker.
+    Image(usize, Image),
+}
+
+/// A draft as it is sent.
+#[derive(Clone, Debug)]
+pub struct Message {
+    /// The trimmed text, with the image markers numbered from 1 in its order.
+    pub text: String,
+    /// The images the markers name, in that order, each with the byte in
+    /// `text` where its marker starts.
+    pub images: Vec<(usize, Image)>,
 }
 
 /// Paste labels in a text as `(start, index into pastes)`, in text order.
@@ -87,9 +99,8 @@ pub struct Composer {
     /// The labels in the text. Position, not wording, is what makes text a
     /// label: the same words typed or pasted by hand are plain text.
     labels: Labels,
-    /// The labelled buffer `set` last replaced. A history walk returns to
-    /// its draft by setting the same text again, and gets the labels back.
-    away: Option<(String, Labels)>,
+    /// The draft a history walk set aside, for its way back.
+    aside: Option<(String, Labels)>,
 }
 
 impl Composer {
@@ -102,7 +113,7 @@ impl Composer {
             goal_col: None,
             pastes: Vec::new(),
             labels: Vec::new(),
-            away: None,
+            aside: None,
         }
     }
 
@@ -181,23 +192,58 @@ impl Composer {
         self.undo.clear();
         self.pastes.clear();
         self.labels.clear();
-        self.away = None;
+        self.aside = None;
         self.moved();
     }
 
-    /// Replace the whole buffer, cursor at the end.
+    /// Replace the whole buffer with plain text, cursor at the end.
     pub fn set(&mut self, text: String) {
+        self.replace(text, Vec::new());
+    }
+
+    fn replace(&mut self, text: String, labels: Labels) {
         self.snapshot();
-        let labels = match &self.away {
-            Some((draft, labels)) if *draft == text => labels.clone(),
-            _ => Vec::new(),
-        };
-        let replaced = std::mem::replace(&mut self.labels, labels);
-        if !replaced.is_empty() {
-            self.away = Some((std::mem::take(&mut self.text), replaced));
-        }
         self.cursor = text.len();
         self.text = text;
+        self.labels = labels;
+    }
+
+    /// Replace the whole buffer with a past prompt, its images marked again.
+    pub fn recall(&mut self, entry: Entry) {
+        let mut labels = Labels::new();
+        for (i, (at, file)) in entry.images.into_iter().enumerate() {
+            labels.push((at, self.keep_image(i + 1, Image::Kept(file))));
+        }
+        self.replace(entry.text, labels);
+    }
+
+    /// Replace the whole buffer with what an editor made of
+    /// [`Composer::expanded`]. An image keeps its number where its marker is
+    /// still in the text, the first time if it is there twice, and is gone
+    /// where it is not.
+    pub fn set_edited(&mut self, text: String) {
+        let mut labels: Labels = self
+            .labels
+            .iter()
+            .filter_map(|&(_, paste)| match &self.pastes[paste] {
+                (marker, Pasted::Image(..)) => Some((text.find(marker)?, paste)),
+                (_, Pasted::Text(_)) => None,
+            })
+            .collect();
+        labels.sort_unstable();
+        self.replace(text, labels);
+    }
+
+    /// Remember the draft for [`Composer::take_back`].
+    pub fn set_aside(&mut self) {
+        self.aside = Some((self.text.clone(), self.labels.clone()));
+    }
+
+    /// Replace the whole buffer with the draft set aside, labels included.
+    pub fn take_back(&mut self) {
+        if let Some((text, labels)) = self.aside.take() {
+            self.replace(text, labels);
+        }
     }
 
     /// Replace `range` of the text, keeping the labels where they are: one
@@ -236,69 +282,86 @@ impl Composer {
             } else {
                 format!("{chars} chars")
             };
-            let n = self.count_pastes(|p| matches!(p, Pasted::Text(_))) + 1;
-            self.insert_label(
-                format!("[Pasted text #{n} {size}]"),
-                Pasted::Text(text.to_string()),
-            );
+            let texts = self
+                .pastes
+                .iter()
+                .filter(|(_, pasted)| matches!(pasted, Pasted::Text(_)));
+            let label = format!("[Pasted text #{} {size}]", texts.count() + 1);
+            self.pastes.push((label, Pasted::Text(text.to_string())));
+            self.insert_label(self.pastes.len() - 1);
         }
         self.coalescing = false;
     }
 
-    /// Insert a marker that stands for `image`, as its own undo step.
-    pub fn paste_image(&mut self, image: Png) {
+    /// Insert a marker that stands for `image`, as its own undo step. Its
+    /// number is one above the highest in the draft.
+    pub fn paste_image(&mut self, image: Image) {
         self.coalescing = false;
-        let n = self.count_pastes(|p| matches!(p, Pasted::Image(_))) + 1;
-        self.insert_label(image_marker(n), Pasted::Image(image));
-        self.coalescing = false;
-    }
-
-    /// Insert `label` at the cursor, standing for `pasted`.
-    fn insert_label(&mut self, label: String, pasted: Pasted) {
-        let at = self.cursor;
-        self.insert(&label);
-        self.labels.push((at, self.pastes.len()));
-        self.labels.sort_unstable();
-        self.pastes.push((label, pasted));
-    }
-
-    /// How many pastes of one `kind` the draft has taken.
-    fn count_pastes(&self, kind: impl Fn(&Pasted) -> bool) -> usize {
-        self.pastes
+        let taken = self
+            .labels
             .iter()
-            .filter(|(_, pasted)| kind(pasted))
-            .count()
+            .filter_map(|&(_, paste)| match self.pastes[paste].1 {
+                Pasted::Image(n, _) => Some(n),
+                Pasted::Text(_) => None,
+            });
+        let n = taken.max().unwrap_or(0) + 1;
+        let paste = self.keep_image(n, image);
+        self.insert_label(paste);
+        self.coalescing = false;
     }
 
-    /// The draft as text alone: every text paste in place of its label, and
-    /// the images left out.
+    /// Add `image` to the pastes under the `n`-th marker; returns its index.
+    fn keep_image(&mut self, n: usize, image: Image) -> usize {
+        self.pastes.push((image_marker(n), Pasted::Image(n, image)));
+        self.pastes.len() - 1
+    }
+
+    /// Insert the label of `paste` at the cursor.
+    fn insert_label(&mut self, paste: usize) {
+        let at = self.cursor;
+        let label = self.pastes[paste].0.clone();
+        self.insert(&label);
+        self.labels.push((at, paste));
+        self.labels.sort_unstable();
+    }
+
+    /// The draft as an editor gets it: every text paste in place of its
+    /// label, and the image markers as they read.
     pub fn expanded(&self) -> String {
-        self.fill_labels(|_| String::new())
+        self.fill_labels(|_, n, _| n)
     }
 
-    /// The draft as a message: its text, and the images its markers name.
-    ///
-    /// The markers are numbered from 1 in text order, so the k-th one names
-    /// the k-th image.
-    pub fn message(&self) -> (String, Vec<Png>) {
+    /// The draft as it is sent.
+    pub fn message(&self) -> Message {
         let mut images = Vec::new();
-        let text = self.fill_labels(|image| {
-            images.push(image.clone());
-            image_marker(images.len())
+        let text = self.fill_labels(|at, _, image| {
+            images.push((at, image.clone()));
+            images.len()
         });
-        (text, images)
+        let lead = text.len() - text.trim_start().len();
+        for (at, _) in &mut images {
+            *at -= lead;
+        }
+        Message {
+            text: text.trim().to_string(),
+            images,
+        }
     }
 
-    /// The text with every text paste in place of its label, and what `image`
-    /// returns in place of each image's.
-    fn fill_labels(&self, mut image: impl FnMut(&Png) -> String) -> String {
+    /// The text with every text paste in place of its label. An image's
+    /// marker gets the number `number` returns, given the byte the marker
+    /// starts at in the result, its number in the draft, and the image.
+    fn fill_labels(&self, mut number: impl FnMut(usize, usize, &Image) -> usize) -> String {
         let mut out = String::new();
         let mut at = 0;
         for (range, &(_, paste)) in self.label_ranges().into_iter().zip(&self.labels) {
             out.push_str(&self.text[at..range.start]);
             match &self.pastes[paste].1 {
                 Pasted::Text(text) => out.push_str(text),
-                Pasted::Image(png) => out.push_str(&image(png)),
+                Pasted::Image(n, image) => {
+                    let n = number(out.len(), *n, image);
+                    out.push_str(&image_marker(n));
+                }
             }
             at = range.end;
         }
@@ -622,6 +685,16 @@ mod tests {
     use super::super::test_support::png;
     use super::*;
 
+    fn image(tag: &str) -> Image {
+        Image::Pasted(png(tag))
+    }
+
+    /// The images sending the draft sends.
+    fn sent_images(c: &Composer) -> Vec<Image> {
+        let (_, images): (Vec<usize>, _) = c.message().images.into_iter().unzip();
+        images
+    }
+
     /// A composer holding `text` with the cursor at `|`.
     fn at(text: &str) -> Composer {
         let cursor = text.find('|').expect("mark the cursor with |");
@@ -778,20 +851,37 @@ mod tests {
         assert_eq!(c.expanded(), format!("A\u{2063}B {large}"));
     }
 
-    /// A history walk replaces the draft and sets it again on the way back;
-    /// the labels return with it, and with nothing else.
+    /// A history walk sets the draft aside; the labels return with it, and
+    /// with nothing else.
     #[test]
-    fn a_draft_set_again_gets_its_labels_back() {
+    fn a_draft_set_aside_comes_back_with_its_labels() {
         let mut c = pasted(12);
         let (draft, sent) = (c.text.clone(), c.expanded());
+        c.set_aside();
         c.set("an older prompt".into());
-        c.set("an even older prompt".into());
-        assert_eq!(c.expanded(), "an even older prompt");
         c.set(draft.clone());
-        assert_eq!(c.expanded(), sent);
+        assert_eq!(c.expanded(), draft);
+        c.take_back();
+        assert_eq!((&c.text, c.expanded()), (&draft, sent));
+    }
 
-        c.set(format!("{draft} "));
-        assert_eq!(c.expanded(), format!("{draft} "));
+    /// The number is free again once its marker is gone, and undo still
+    /// brings back the image it had.
+    #[test]
+    fn an_image_is_numbered_after_the_highest_in_the_draft() {
+        let mut c = at("|");
+        c.paste_image(image("a"));
+        c.backspace();
+        c.paste_image(image("b"));
+        assert_eq!(c.text, "[Image #1]");
+        assert_eq!(sent_images(&c), [image("b")]);
+        c.home();
+        c.paste_image(image("c"));
+        c.delete_forward();
+        c.paste_image(image("d"));
+        assert_eq!(c.text, "[Image #2][Image #3]");
+        assert!(c.undo() && c.undo() && c.undo() && c.undo() && c.undo());
+        assert_eq!(sent_images(&c), [image("a")]);
     }
 
     #[test]
@@ -856,12 +946,12 @@ mod tests {
     fn images_go_in_as_markers_numbered_apart_from_text_pastes() {
         let mut c = pasted(12);
         c.insert(" ");
-        c.paste_image(png("a"));
-        c.paste_image(png("b"));
+        c.paste_image(image("a"));
+        c.paste_image(image("b"));
         let images = "see [Pasted text #1 +12 lines] [Image #1][Image #2]";
         assert_eq!(shown(&c), format!("{images}|"));
         c.paste(&"x".repeat(PASTE_BLOCK_CHARS + 1));
-        c.paste_image(png("c"));
+        c.paste_image(image("c"));
         assert_eq!(
             shown(&c),
             format!("{images}[Pasted text #2 1001 chars][Image #3]|")
@@ -871,47 +961,45 @@ mod tests {
         assert_eq!(shown(&c), format!("{images}|"));
         assert!(c.undo());
         assert_eq!(shown(&c), "see [Pasted text #1 +12 lines] [Image #1]|");
-        assert_eq!(c.message().1, [png("a")]);
+        assert_eq!(sent_images(&c), [image("a")]);
         assert!(c.undo());
         assert_eq!(shown(&c), "see [Pasted text #1 +12 lines] |");
-        assert_eq!(c.message().1, []);
+        assert_eq!(sent_images(&c), []);
     }
 
     #[test]
     fn a_message_holds_the_images_still_marked_in_text_order() {
         let mut c = at("|");
-        c.paste_image(png("a"));
+        c.paste_image(image("a"));
         c.insert(" ");
-        c.paste_image(png("b"));
+        c.paste_image(image("b"));
         c.home();
-        c.paste_image(png("c"));
+        c.paste_image(image("c"));
         c.insert(" vs [Image #9] ");
         assert_eq!(c.text, "[Image #3] vs [Image #9] [Image #1] [Image #2]");
         assert_eq!(
-            c.message(),
-            (
-                "[Image #1] vs [Image #9] [Image #2] [Image #3]".to_string(),
-                vec![png("c"), png("a"), png("b")]
-            )
+            c.message().text,
+            "[Image #1] vs [Image #9] [Image #2] [Image #3]"
         );
-        assert_eq!(c.expanded(), " vs [Image #9]  ");
+        assert_eq!(sent_images(&c), [image("c"), image("a"), image("b")]);
+        assert_eq!(c.expanded(), c.text);
 
         c.delete_forward();
         assert_eq!(shown(&c), "[Image #3] vs [Image #9] | [Image #2]");
-        assert_eq!(c.message().1, [png("c"), png("b")]);
+        assert_eq!(sent_images(&c), [image("c"), image("b")]);
         assert!(c.undo());
-        assert_eq!(c.message().1.len(), 3);
+        assert_eq!(sent_images(&c).len(), 3);
 
         c.set(c.expanded());
-        assert_eq!(c.message().1, []);
+        assert_eq!(sent_images(&c), []);
         assert!(c.undo());
-        assert_eq!(c.message().1.len(), 3);
+        assert_eq!(sent_images(&c).len(), 3);
     }
 
     #[test]
     fn an_image_marker_moves_and_wraps_as_one_unit() {
         let mut c = at("ab|");
-        c.paste_image(png("a"));
+        c.paste_image(image("a"));
         c.insert("cd");
         let rows = c.rows("[Image #1]".len() + 1);
         let wrapped: Vec<&str> = rows.iter().map(|r| &c.text[r.clone()]).collect();

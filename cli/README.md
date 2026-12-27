@@ -37,12 +37,21 @@ current workspace (`-C` / `--cwd <DIR>` overrides the workspace directory).
 
 `Ctrl+V` attaches the image on the clipboard, such as a screenshot, when it is
 at most 20 MiB. The composer shows it as `[Image #1]`. Delete the marker to
-leave the image out. This works on macOS only for now. A pasted or dropped path
-stays text.
+leave the image out. A pasted or dropped path stays text.
 
-Prompt history and the external editor (`Ctrl+G`) hold text, so they get the
-draft without its images. After the editor, `Ctrl+Z` brings the draft back with
-them. A built-in slash command does not run while the draft holds an image.
+This works on macOS and Linux only for now. On Linux it needs `wl-paste` (from
+wl-clipboard, for Wayland) or `xclip` (for X11), and the image has to be on the
+clipboard as a PNG.
+
+`Up`, `Down` and `Ctrl+R` bring back a prompt with its images until you quit
+Sakana Code. In a later run, or once an image's file is gone from `.sakana/`,
+the prompt comes back as text and its `[Image #1]` attaches nothing.
+
+The external editor (`Ctrl+G`) shows the markers as text. An image stays with
+the draft as long as its marker is there unchanged. If the same marker is there
+twice, the first one counts.
+
+A built-in slash command does not run while the draft holds an image.
 
 ### Slash commands
 
@@ -76,7 +85,7 @@ Type `/` in the composer to open the command palette (`Up`/`Down` to select,
 | `Up` / `Down` | Move across lines in a multi-line draft, or recall previous / next prompt at the top/bottom edge |
 | `Ctrl+R` | Search earlier prompts for the text you type (`Ctrl+R` again for an older match, `Enter` to edit it in the composer, `Esc` to go back to your draft) |
 | `Shift+Tab` | Switch permission mode between `workspace-write` and `read-only` (from `full-access`, back to `workspace-write`) |
-| `Ctrl+V` | Attach the image on the clipboard (macOS only for now) |
+| `Ctrl+V` | Attach the image on the clipboard (macOS and Linux only for now) |
 | `Ctrl+G` | Edit the current prompt in `$VISUAL` or `$EDITOR` |
 | `Ctrl+O` | Open the tool call view: every tool call this session, the selected one with its full command and output (`Esc` returns to the chat; the turn keeps running) |
 | `Ctrl+Z` | Undo the last composer edit |

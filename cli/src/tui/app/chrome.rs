@@ -459,19 +459,7 @@ mod tests {
         typ(&mut app, "[Image #7] ");
         paste_png(&mut app, "chip");
         assert_eq!(app.composer.text, "[Image #7] [Image #1]");
-
-        let h = app.tail_height(60, u16::MAX);
-        let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 60, h));
-        app.render_tail_into(&mut buf);
-        let muted = crate::tui::theme::muted();
-        let chips: String = buf
-            .content()
-            .iter()
-            .filter(|cell| cell.fg == muted)
-            .map(|cell| cell.symbol())
-            .collect();
-        assert!(chips.contains("[Image #1]"), "{chips:?}");
-        assert!(!chips.contains("[Image #7]"), "{chips:?}");
+        assert_eq!(image_chips(&mut app), ["[Image #1]"]);
     }
 
     /// A narrow terminal shortens the composer hint and the status line a
