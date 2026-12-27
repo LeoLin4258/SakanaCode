@@ -240,9 +240,10 @@ impl Composer {
             .into_values()
             .filter_map(|m| {
                 let marker = self.pastes[m.paste].0.as_str();
-                // The text may hold the words of the marker more than once.
-                // The image stays on the copy it was on, counted from the
-                // start, or goes to the first when fewer are left.
+                // The editor hands back other text, so the place of the
+                // marker is not known, and its words may be there more than
+                // once. The image stays on the copy it was on, counted from
+                // the start, or goes to the first when fewer are left.
                 let copy = draft[..m.at].matches(marker).count();
                 let nth = text.match_indices(marker).map(|(at, _)| at).nth(copy);
                 Some((nth.or_else(|| text.find(marker))?, m.paste))

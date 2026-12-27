@@ -269,7 +269,7 @@ fn read_on(
                     }
                     Err(failure) => {
                         failures.push(failure.notice(reader.program));
-                        // Another program would only add to the wait.
+                        // The read has no time left for another program.
                         if matches!(failure, Failure::TimedOut) {
                             break;
                         }
