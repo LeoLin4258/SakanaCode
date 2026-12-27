@@ -1,16 +1,16 @@
 //! The per-turn event pump: drain ONE submitted turn to its terminal event,
 //! rendering the two output modes ([`Options::json`] decides) and appending
 //! every native event to the [`EventLog`]. Returns plain values — no process
-//! exit, no `Conversation` teardown — so the orchestration in `headless` (and
-//! a future batch mode) can reuse it per prompt.
+//! exit — so the orchestration in `headless` (and a future batch mode) can
+//! reuse it per prompt.
 
 use std::collections::HashMap;
 
 use sakanacode_core::protocol::EventMsg;
-use sakanacode_core::session::client::Conversation;
 use serde_json::{json, Value};
 
 use super::event_log::EventLog;
+use super::events::Events;
 use super::output::Output;
 use super::schema::{command_execution, oneline, turn_failed, web_search, ItemIds, Metrics};
 use super::Options;
@@ -22,10 +22,10 @@ use crate::web_search::{describe, Search, Searches};
 /// stdout as one block (deltas are buffered — stdout cannot retract a
 /// failed attempt) and tool notices go to stderr. Every native event is
 /// appended to `log` in both modes. Returns `(exit_code, last_message,
-/// metrics)` without touching the process or `convo`, so batch mode can
-/// reuse it per prompt.
+/// metrics)` without touching the process, so batch mode can reuse it per
+/// prompt.
 pub async fn drain_turn(
-    convo: &mut Conversation,
+    events: &mut Events<'_>,
     sub_id: &str,
     opts: &Options,
     out: &mut Output,
@@ -53,7 +53,7 @@ pub async fn drain_turn(
     // The continuation the host announced, until it starts or is dropped.
     let mut awaiting_continuation: Option<String> = None;
 
-    while let Some(ev) = out.next_event(convo.next_event()).await {
+    while let Some(ev) = events.next().await {
         log.append(&ev);
         // The host abandoned the continuation it announced: the run is over.
         if let EventMsg::AutoContinuationDropped {
@@ -299,10 +299,9 @@ pub async fn drain_turn(
     }
 
     if !saw_terminal && out.stopped() {
-        // A turn can ignore the interrupt, for example in a middleware hook
-        // that waits for the model, and nothing forces it to end before the
-        // shutdown after this drain. The cost is that it can still be running
-        // when the run reports it as interrupted.
+        // The session has shut down, and the turn did not report its own end.
+        // That happens when the session aborts a turn that takes too long to
+        // stop, for example in a middleware hook that waits for the model.
         if opts.json {
             let line = turn_failed("interrupted");
             out.write(format!("{line}\n").as_bytes()).await;

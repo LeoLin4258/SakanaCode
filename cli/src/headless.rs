@@ -18,13 +18,15 @@
 //! This file owns only the RUN ORCHESTRATION (gates → spawn → submit →
 //! settle); the reusable pieces live in submodules so both stay small as the
 //! surface grows: [`schema`] is the codex output contract, [`event_log`] the
-//! native-event JSONL, [`output`] the writes and the limits on a stopped run,
-//! and [`drain`] the per-turn event pump.
+//! native-event JSONL, [`events`] the run's events and [`output`] its writes,
+//! each with how long a stopped run waits for them, and [`drain`] the per-turn
+//! event pump.
 //!
 //! [`Policy`]: sakanacode_core::policy::Policy
 
 mod drain;
 mod event_log;
+mod events;
 mod output;
 mod schema;
 
@@ -34,8 +36,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use sakanacode_core::protocol::Op;
 use sakanacode_core::providers;
-use sakanacode_core::session::client::Conversation;
 use sakanacode_core::session::store::SessionStore;
 use serde_json::json;
 use tokio::io::AsyncReadExt;
@@ -45,6 +47,7 @@ use crate::cli::PermissionMode;
 use crate::signals::StopSignals;
 use crate::spawn::{self, ClientSettings};
 use event_log::EventLog;
+use events::Events;
 use output::Output;
 use schema::{outcome_word, turn_failed};
 
@@ -63,10 +66,11 @@ pub struct Options {
 /// `TurnComplete` → exit(0). `prompt: None` reads the prompt from stdin (the
 /// `echo "…" | sakana -p` shape).
 ///
-/// A signal interrupts the turn. A turn that does not report its end within a
-/// grace period after the signal is reported as interrupted, and output that
-/// has not finished within a grace period is given up. In both cases the run
-/// exits with that signal's code.
+/// A signal ends the session, which interrupts the turn, and the run waits
+/// until the session has shut down. After the signal, a write that does not
+/// finish within a grace period is given up, and the rest of the output is
+/// skipped. A run whose turn the signal interrupted, or whose output was given
+/// up, exits with that signal's code.
 ///
 /// In `--json` mode even pre-flight failures (no key, empty prompt, broken
 /// engine) keep the contract: a `turn.failed` line on stdout, exit 1, stderr
@@ -151,8 +155,8 @@ async fn run_inner(
         Arc::clone(&opts.store),
     );
     let mut log = EventLog::beside(convo.transcript_path());
-    let (stop, stopped) = watch::channel(None);
-    let mut out = Output::new(stopped);
+    let (stop, stopped) = watch::channel(false);
+    let mut out = Output::new(stopped.clone());
 
     // On stderr in either output mode: stdout stays the JSONL stream.
     let policy = spawn::policy_for(mode, &cwd, allow_network);
@@ -196,14 +200,20 @@ async fn run_inner(
     // a signal's default action would leave running.
     let mut stop_signals = StopSignals::listen();
     let sub_id = convo.submitter().user_input(prompt);
-    let interrupter = convo.submitter();
+    let submitter = convo.submitter();
     let exit_code = {
-        let mut settled = pin!(settle(&mut convo, &sub_id, &cwd, opts, &mut out, &mut log));
+        let mut events = Events::new(&mut convo, stopped);
+        let mut settled = pin!(settle(&mut events, &sub_id, &cwd, opts, &mut out, &mut log));
         tokio::select! {
             code = &mut settled => code,
             signal_code = stop_signals.recv() => {
-                interrupter.interrupt();
-                let _ = stop.send(Some(tokio::time::Instant::now()));
+                // `Events::next` ends the session too, but a write that blocks
+                // keeps the run from calling it until the write is given up.
+                // Until then the command would go on, and the session's time
+                // limit for the turn would not start.
+                submitter.interrupt();
+                submitter.submit(Op::End);
+                let _ = stop.send(true);
                 match settled.await {
                     130 => signal_code,
                     code => code,
@@ -226,7 +236,7 @@ async fn run_inner(
 /// Returns the exit code, which is 130 for every interrupt and for a run whose
 /// output a stop signal cut off.
 async fn settle(
-    convo: &mut Conversation,
+    events: &mut Events<'_>,
     sub_id: &str,
     cwd: &Path,
     opts: &Options,
@@ -235,7 +245,7 @@ async fn settle(
 ) -> i32 {
     let started = Instant::now();
     let (mut exit_code, last_message, metrics) =
-        drain::drain_turn(convo, sub_id, opts, out, log).await;
+        drain::drain_turn(events, sub_id, opts, out, log).await;
 
     // `-o/--output-last-message`: persist the final assistant text. A run that
     // did not complete leaves the file alone: its last message is an interim
