@@ -51,6 +51,8 @@ struct Runtime {
     update_rx: Option<mpsc::Receiver<crate::update::Status>>,
     /// The answer to a `/usage` in flight.
     quota_rx: Option<oneshot::Receiver<Quota>>,
+    /// When the last read of the clipboard for `Ctrl+V` ended.
+    pasted_at: Option<std::time::Instant>,
     tick: tokio::time::Interval,
     /// Interactive drag-resize delivers a burst of Resize events, and every
     /// intermediate width would erase-and-repaint the tail. Hold repaints
@@ -105,6 +107,8 @@ enum Flow {
 
 impl Runtime {
     const RESIZE_HOLD: Duration = Duration::from_millis(120);
+    /// A `Ctrl+V` this soon after a read of the clipboard is not a new press.
+    const PASTE_GAP: Duration = Duration::from_millis(250);
 
     /// One frame: the Ctrl+O view on the alternate screen while it is open,
     /// else the chat.
@@ -256,7 +260,18 @@ impl Runtime {
             Request::Resume => self.resume().await?,
             Request::Fork => self.fork().await?,
             Request::Edit(seed) => self.edit(&seed)?,
-            Request::PasteImage => self.app.paste_image(super::clipboard_image::read()),
+            Request::PasteImage => {
+                // A read blocks this loop for up to its limit, and the keys
+                // pressed meanwhile wait in line. Each `Ctrl+V` among them
+                // would start the next read at once, with `Esc` behind it.
+                let waited = self
+                    .pasted_at
+                    .is_some_and(|at| at.elapsed() < Self::PASTE_GAP);
+                if !waited {
+                    self.app.paste_image(super::clipboard_image::read());
+                    self.pasted_at = Some(std::time::Instant::now());
+                }
+            }
             // A second `/usage` while one is in flight is answered by the first.
             Request::Usage => {
                 if self.quota_rx.is_none() {
@@ -743,6 +758,7 @@ pub(super) async fn run(
         models_rx: Some(super::spawn_model_discovery()),
         update_rx: Some(crate::update::spawn_background()),
         quota_rx: None,
+        pasted_at: None,
         tick: tokio::time::interval(Duration::from_millis(90)),
         resize_hold: None,
         advertised: None,
