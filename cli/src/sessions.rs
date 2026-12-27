@@ -41,15 +41,6 @@ impl SessionSummary {
         }
     }
 
-    /// Whether `needle` is this session's full id or its exact name.
-    ///
-    /// Reads `needle` as [`resolve_session`] does: surrounding whitespace is
-    /// ignored, and so is letter case in a name.
-    pub fn is_exactly(&self, needle: &str) -> bool {
-        let needle = needle.trim();
-        self.transcript.id == needle || self.has_name(needle)
-    }
-
     fn has_name(&self, name: &str) -> bool {
         self.name
             .as_deref()
@@ -109,25 +100,39 @@ pub fn latest_session(store: &SessionStore, cwd: &Path) -> Option<SessionSummary
 /// conversation is worse than refusing. Damaged sessions resolve too, so the
 /// caller can say WHY it refused rather than claiming nothing matched.
 pub fn resolve_session(store: &SessionStore, cwd: &Path, needle: &str) -> Option<SessionSummary> {
+    resolve_among(&list_sessions(store, cwd), needle).map(|(session, _)| session)
+}
+
+/// How an argument names the session that it resolved to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Match {
+    /// By the full id or by an exact name, and it names no other listed
+    /// session.
+    Exact,
+    /// By a part of a name or of an id, or it names another session too.
+    Inexact,
+}
+
+fn resolve_among(sessions: &[SessionSummary], needle: &str) -> Option<(SessionSummary, Match)> {
     let needle = needle.trim();
     if needle.is_empty() {
         return None;
     }
     let lower = needle.to_lowercase();
-    let sessions = list_sessions(store, cwd);
     if let Some(exact) = sessions.iter().find(|s| s.transcript.id == needle) {
-        return Some(exact.clone());
+        return Some((exact.clone(), Match::Exact));
     }
-    if let Some(named) = unique_match(&sessions, |s| s.has_name(needle)) {
-        return Some(named);
+    if let Some(named) = unique_match(sessions, |s| s.has_name(needle)) {
+        return Some((named, Match::Exact));
     }
-    unique_match(&sessions, |s| {
+    unique_match(sessions, |s| {
         s.name
             .as_deref()
             .is_some_and(|n| n.to_lowercase().contains(&lower))
     })
-    .or_else(|| unique_match(&sessions, |s| s.transcript.id.starts_with(needle)))
-    .or_else(|| unique_match(&sessions, |s| s.transcript.id.ends_with(needle)))
+    .or_else(|| unique_match(sessions, |s| s.transcript.id.starts_with(needle)))
+    .or_else(|| unique_match(sessions, |s| s.transcript.id.ends_with(needle)))
+    .map(|partial| (partial, Match::Inexact))
 }
 
 /// Resolve `needle` to the session that `sessions delete` would remove.
@@ -137,14 +142,22 @@ pub fn resolve_session(store: &SessionStore, cwd: &Path, needle: &str) -> Option
 /// [`list_sessions`] omits a session with no user message, and one whose
 /// deletion stopped halfway. Only the full id finds such a session.
 ///
+/// # Returns
+///
+/// The session, and how `needle` names it.
+///
 /// # Errors
 ///
 /// When no single session in `cwd` matches `needle`, or when `store` cannot
 /// be read.
-pub fn find_deletable(store: &SessionStore, cwd: &Path, needle: &str) -> Result<SessionSummary> {
+pub fn find_deletable(
+    store: &SessionStore,
+    cwd: &Path,
+    needle: &str,
+) -> Result<(SessionSummary, Match)> {
     let needle = needle.trim();
-    if let Some(session) = resolve_session(store, cwd, needle) {
-        return Ok(session);
+    if let Some(found) = resolve_among(&list_sessions(store, cwd), needle) {
+        return Ok(found);
     }
     let row = store
         .list(Some(cwd))?
@@ -159,7 +172,7 @@ pub fn find_deletable(store: &SessionStore, cwd: &Path, needle: &str) -> Result<
                 cwd.display()
             )
         })?;
-    Ok(SessionSummary {
+    let unlisted = SessionSummary {
         name: row.name,
         transcript: TranscriptSummary {
             id: row.id,
@@ -171,7 +184,8 @@ pub fn find_deletable(store: &SessionStore, cwd: &Path, needle: &str) -> Result<
             compacted: false,
             damaged: false,
         },
-    })
+    };
+    Ok((unlisted, Match::Exact))
 }
 
 /// The one session satisfying `pred`, or `None` when none or several do.
@@ -792,21 +806,27 @@ mod tests {
     }
 
     #[test]
-    fn only_the_full_id_or_the_whole_name_is_exact() {
+    fn only_the_full_id_or_a_name_of_its_own_is_exact() {
         let cwd = tmp_dir("exact");
         let store = seed_two_sessions(&cwd);
         store.rename(DOOMED, "Flaky Hunt").unwrap();
-        let session = resolve_session(&store, &cwd, DOOMED).unwrap();
+        let found = |needle: &str| {
+            let (session, matched) = find_deletable(&store, &cwd, needle).unwrap();
+            (session.transcript.id, matched)
+        };
+        let doomed = |matched| (DOOMED.to_owned(), matched);
 
         for needle in [DOOMED, "Flaky Hunt", "flaky hunt", " FLAKY HUNT "] {
-            assert!(session.is_exactly(needle), "{needle:?}");
+            assert_eq!(found(needle), doomed(Match::Exact), "{needle:?}");
         }
-        // Each of these still resolves to the session.
         for needle in ["flaky", "aaaaaaaa", "0000000001000"] {
-            let resolved = resolve_session(&store, &cwd, needle).unwrap();
-            assert_eq!(resolved.transcript.id, DOOMED);
-            assert!(!resolved.is_exactly(needle), "{needle:?}");
+            assert_eq!(found(needle), doomed(Match::Inexact), "{needle:?}");
         }
+        // A name that both sessions have picks neither. The end of an id
+        // then picks one, and that is no exact match.
+        store.rename(DOOMED, "aa").unwrap();
+        store.rename(NEIGHBOUR, "AA").unwrap();
+        assert_eq!(found("aa"), doomed(Match::Inexact));
 
         let _ = std::fs::remove_dir_all(&cwd);
     }

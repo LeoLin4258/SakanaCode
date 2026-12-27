@@ -6,13 +6,13 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use sakanacode_core::session::store::SessionStore;
 
-use crate::sessions;
+use crate::sessions::{self, Match};
 use crate::spawn;
 
 /// `sessions delete`: delete the session of `cwd` that `needle` names.
 ///
 /// Shows the session and asks first. `yes` skips the question, and `needle`
-/// must then be the full id or the exact name.
+/// must then be the full id, or an exact name that only one session has.
 ///
 /// # Errors
 ///
@@ -25,7 +25,7 @@ pub fn delete(cwd: &Path, needle: &str, yes: bool) -> Result<()> {
     // real index.
     let path = SessionStore::default_path().context("no home folder for $SAKANA_HOME")?;
     let store = SessionStore::open(&path)?;
-    let session = sessions::find_deletable(&store, cwd, needle)?;
+    let (session, matched) = sessions::find_deletable(&store, cwd, needle)?;
     let id = &session.transcript.id;
     // Pasted text or model output: an escape sequence would reach the terminal.
     let label = session.label().replace(char::is_control, " ");
@@ -36,15 +36,17 @@ pub fn delete(cwd: &Path, needle: &str, yes: bool) -> Result<()> {
         // A script that runs the same command twice must not go on to delete
         // a session with a similar name.
         anyhow::ensure!(
-            session.is_exactly(needle),
-            "the argument matches session {id} only partially; \
-             `--yes` needs the full id or the exact name"
+            matched == Match::Exact,
+            "`--yes` does not take this argument for session {id}: it needs the full id \
+             or an exact name, and the argument must name no other session. \
+             Without `--yes` the command asks first, in a terminal."
         );
     } else {
         anyhow::ensure!(
             std::io::stdin().is_terminal(),
             "cannot ask before deleting session {id}: stdin is not a terminal. \
-             Pass `--yes` with the full id or the exact name to delete without asking."
+             Pass `--yes` with the full id, or an exact name that only one session has, \
+             to delete without asking."
         );
         let mut stderr = std::io::stderr().lock();
         write!(
