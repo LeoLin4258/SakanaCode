@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use common::mock_server::{serve, serve_then_hang, stream};
+use common::mock_server::{hang, serve, stream};
 
 const COMMAND: &str =
     "for _ in $(seq 600); do [ -e finish ] && exit; echo >> beat; sleep 0.1; done";
@@ -23,11 +23,12 @@ api_version = "1.0.0"
 source = "./ask.wat"
 
 [contributes]
-hooks = ["tool.before_execute"]
+hooks = ["turn.cancel"]
 "#;
 
-/// A middleware module, as WebAssembly text, whose hook asks the model a
-/// question and waits for the answer. An interrupt does not cut that wait short.
+/// A middleware module, as WebAssembly text, that asks the model a question and
+/// waits for the answer, both in its hook and when the starting session asks for
+/// its slash commands. An interrupt does not cut that wait short.
 const ASK_MODULE: &str = r#"
 (component
   (import "sakanacode:middleware/host@0.1.0" (instance $host
@@ -46,14 +47,11 @@ const ASK_MODULE: &str = r#"
     (import "env" "memory" (memory 1))
     (import "env" "ask" (func $ask (param i32 i32 i32 i32 i32)))
     (data (i32.const 16) "{\"actions\":[],\"commands\":[]}")
-    (func $answer (result i32)
+    (func (export "handle") (export "slash-commands") (param i32 i32) (result i32)
+      (call $ask (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1) (i32.const 64))
       (i32.store (i32.const 0) (i32.const 16))
       (i32.store (i32.const 4) (i32.const 28))
-      (i32.const 0))
-    (func (export "handle") (param i32 i32) (result i32)
-      (call $ask (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1) (i32.const 64))
-      (call $answer))
-    (func (export "slash-commands") (param i32 i32) (result i32) (call $answer)))
+      (i32.const 0)))
   (core instance $main (instantiate $main
     (with "env" (instance (export "memory" (memory $memory)) (export "ask" (func $ask))))))
   (func (export "handle") (param "event-json" string) (result string)
@@ -148,6 +146,15 @@ fn send(signal: libc::c_int, sakana: &Child) {
     assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
 }
 
+/// Assert that the last of the JSON lines in `stdout` reports the turn as
+/// interrupted.
+fn assert_reports_an_interrupt(stdout: &Path) {
+    let stdout = std::fs::read_to_string(stdout).unwrap();
+    let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(last["type"], "turn.failed");
+    assert_eq!(last["error"]["message"], "interrupted");
+}
+
 fn exit_status(sakana: &mut Child) -> ExitStatus {
     wait_for(Duration::from_secs(30), || sakana.try_wait().unwrap()).unwrap_or_else(|| {
         sakana.kill().unwrap();
@@ -200,11 +207,20 @@ fn a_run_whose_output_nobody_reads_still_ends() {
     let mut sakana = exec.stdout(Stdio::piped()).spawn().unwrap();
     wait_for_command(dir.path());
 
+    let beats = || std::fs::metadata(dir.path().join("beat")).unwrap().len();
+    let before = beats();
     send(libc::SIGTERM, &sakana);
     let status = exit_status(&mut sakana);
+    let since_the_signal = beats() - before;
 
     assert!(command_stops(dir.path()), "the command is still running");
     assert_eq!(status.code(), Some(143), "{status}");
+    // The run gives its blocked write a grace period. A command that ran on
+    // through it would add about 40 beats.
+    assert!(
+        since_the_signal < 10,
+        "the command went on for {since_the_signal} beats after the signal"
+    );
 }
 
 #[test]
@@ -241,7 +257,7 @@ fn a_stopped_run_does_not_wait_for_an_unread_output_file() {
 }
 
 #[test]
-fn a_stopped_run_reports_a_turn_that_ignores_the_interrupt() {
+fn a_stopped_run_reports_a_turn_whose_cancel_hook_does_not_end() {
     let dir = tempfile::tempdir().unwrap();
     // macOS finds this config folder through `HOME`, the others through
     // `XDG_CONFIG_HOME`.
@@ -250,9 +266,10 @@ fn a_stopped_run_reports_a_turn_that_ignores_the_interrupt() {
     std::fs::create_dir_all(&module).unwrap();
     std::fs::write(module.join("manifest.toml"), ASK_MANIFEST).unwrap();
     std::fs::write(module.join("ask.wat"), ASK_MODULE).unwrap();
-    // Only the call. If the hook did not run, the next request would come after
-    // the command, too late to pass for the hook's question.
-    let (url, questions) = serve_then_hang(vec![run_the_command().remove(0)]);
+    // The turn waits for the model until the signal, and then its hook does.
+    // The module's question at the start keeps the session's events open, so a
+    // run that waits for them to end fails this test.
+    let (url, questions) = hang();
     let stdout = dir.path().join("stdout");
     let mut sakana = sakana_exec(dir.path())
         .arg("--json")
@@ -261,18 +278,46 @@ fn a_stopped_run_reports_a_turn_that_ignores_the_interrupt() {
         .stdout(std::fs::File::create(&stdout).unwrap())
         .spawn()
         .unwrap();
-    questions
-        .recv_timeout(Duration::from_secs(30))
-        .expect("the hook never asked the model");
+    let wait_for_question = |from: &str| {
+        questions
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("{from} never asked the model"));
+    };
+    wait_for_question("the turn or the starting session");
+    wait_for_question("the turn or the starting session");
+
+    send(libc::SIGTERM, &sakana);
+    wait_for_question("the hook");
+    let status = exit_status(&mut sakana);
+
+    assert_eq!(status.code(), Some(143), "{status}");
+    assert_reports_an_interrupt(&stdout);
+}
+
+#[test]
+fn a_stopped_run_reports_what_its_turn_did_after_the_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    let stdout = dir.path().join("stdout");
+    let mut sakana = sakana_exec(dir.path())
+        .arg("--json")
+        .stdout(std::fs::File::create(&stdout).unwrap())
+        .spawn()
+        .unwrap();
+    wait_for_command(dir.path());
 
     send(libc::SIGTERM, &sakana);
     let status = exit_status(&mut sakana);
 
     assert_eq!(status.code(), Some(143), "{status}");
-    let stdout = std::fs::read_to_string(&stdout).unwrap();
-    let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
-    assert_eq!(last["type"], "turn.failed");
-    assert_eq!(last["error"]["message"], "interrupted");
+    // Only the signal ends the command, so its `item.completed` was written
+    // after the signal.
+    let output = std::fs::read_to_string(&stdout).unwrap();
+    let command_ends = output.lines().filter(|line| {
+        let line: Value = serde_json::from_str(line).unwrap();
+        line["type"] == "item.completed" && line["item"]["type"] == "command_execution"
+    });
+    assert_eq!(command_ends.count(), 1, "{output}");
+    assert_reports_an_interrupt(&stdout);
 }
 
 #[test]

@@ -23,24 +23,20 @@ pub fn serve(replies: Vec<String>) -> String {
     })
 }
 
-/// Serve `replies` like [`serve`], and leave every `POST` after them unanswered.
+/// Answer model discovery like [`serve`], and leave every `POST` unanswered.
 ///
 /// # Returns
 ///
 /// The URL for `SAKANA_BASE_URL`, and a receiver that gets a message whenever
-/// an unanswered request has arrived.
+/// a `POST` has arrived.
 #[allow(dead_code, reason = "exec_output.rs does not need it")]
-pub fn serve_then_hang(replies: Vec<String>) -> (String, mpsc::Receiver<()>) {
-    let mut replies = replies.into_iter();
+pub fn hang() -> (String, mpsc::Receiver<()>) {
     let (arrived, arrivals) = mpsc::channel();
     let mut unanswered = Vec::new();
-    let url = listen(move |connection| match replies.next() {
-        Some(reply) => answer(connection, &reply),
-        None => {
-            // Dropping the connection would close it, which is an answer too.
-            unanswered.push(connection);
-            let _ = arrived.send(());
-        }
+    let url = listen(move |connection| {
+        // Dropping the connection would close it, which is an answer too.
+        unanswered.push(connection);
+        let _ = arrived.send(());
     });
     (url, arrivals)
 }
