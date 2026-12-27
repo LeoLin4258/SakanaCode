@@ -20,9 +20,9 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 // The start of the chunk every PNG begins with: 13 bytes of `IHDR`.
 const PNG_HEADER: &[u8] = b"\0\0\0\x0dIHDR";
 
-// How long a program that reads the clipboard may take. It waits for the program
-// that owns the clipboard, which may hang, and the UI waits with it.
-const ANSWER_LIMIT: Duration = Duration::from_secs(5);
+// How long reading the clipboard may take. A reader waits for the program that
+// owns the clipboard, which may hang, and the UI waits with it.
+const READ_LIMIT: Duration = Duration::from_secs(5);
 
 // JavaScript for `osascript`: write the clipboard's image to stdout as a PNG,
 // or nothing when it holds none. A file counts as none: one copied in Finder
@@ -76,8 +76,8 @@ impl Failure {
         match self {
             Self::NotInstalled => format!("{program} is not installed"),
             Self::TimedOut => format!(
-                "{program} did not answer within {} seconds",
-                ANSWER_LIMIT.as_secs()
+                "{program} took longer than {} seconds",
+                READ_LIMIT.as_secs()
             ),
             Self::Exited(status) => format!("{program} exited with {status}"),
             Self::Said(reason) => format!("{program}: {reason}"),
@@ -161,8 +161,11 @@ pub(super) fn is_kept(file: &Path) -> bool {
 /// The image on the system clipboard, or `None` when it holds none. The error
 /// is a notice for the user.
 pub(super) fn read() -> Result<Option<Png>, String> {
+    // One limit for all of it: a read on Linux runs up to four programs.
+    let deadline = Instant::now() + READ_LIMIT;
     read_on(std::env::consts::OS, |program, args| {
-        output_within(Command::new(program).args(args), ANSWER_LIMIT)
+        let left = deadline.saturating_duration_since(Instant::now());
+        output_within(Command::new(program).args(args), left)
     })
 }
 
@@ -185,8 +188,9 @@ fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
         // The group goes first: its number is only sure to be ours until the
         // program is reaped.
         #[cfg(unix)]
-        unsafe {
-            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        if let Ok(group) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: a plain syscall. ESRCH means the group is already empty.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
         }
         let _ = child.kill();
         let _ = child.wait();
@@ -561,7 +565,7 @@ mod tests {
     fn a_program_that_hangs_ends_the_read() {
         let note = |program: &str| {
             Err(format!(
-                "Could not read the clipboard: {program} did not answer within 5 seconds"
+                "Could not read the clipboard: {program} took longer than 5 seconds"
             ))
         };
         let shot = puts_png("shot");
@@ -637,7 +641,7 @@ mod tests {
         let read = read_on("macos", |_, args| {
             output_within(
                 Command::new("sakana-no-such-program").args(args),
-                ANSWER_LIMIT,
+                READ_LIMIT,
             )
         });
         assert_eq!(

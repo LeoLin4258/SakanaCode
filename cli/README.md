@@ -45,8 +45,8 @@ one when the prompt is sent, in every place where they are written.
 
 This works on macOS and Linux only for now. On Linux it needs `wl-paste` (from
 wl-clipboard, for Wayland) or `xclip` (for X11), and the image has to be on the
-clipboard as a PNG. If the clipboard gives no answer within 5 seconds, `Ctrl+V`
-gives up and says so.
+clipboard as a PNG. If reading the clipboard takes longer than 5 seconds,
+`Ctrl+V` gives up and says so.
 
 `Up`, `Down` and `Ctrl+R` bring back a prompt with its images until you quit
 Sakana Code. In a later run, or once an image's file is gone from `.sakana/`,
@@ -55,6 +55,9 @@ the prompt comes back as text and its `[Image #1]` attaches nothing.
 The external editor (`Ctrl+G`) shows the markers as text. An image stays with
 the draft as long as its marker is there unchanged. After the editor, `Ctrl+Z`
 brings the draft back as it was, images included.
+
+Only the marker that `Ctrl+V` put there holds the image. Deleting it leaves the
+image out, and deleting a copy that you typed does not.
 
 A built-in slash command does not run while the draft holds an image.
 
