@@ -35,9 +35,10 @@ current workspace (`-C` / `--cwd <DIR>` overrides the workspace directory).
 
 ### Images
 
-Drop a PNG, JPEG or WebP file of up to 20 MiB on the terminal, or paste its
-absolute path, to attach the image. The composer shows it as `[Image #1]`;
-delete the marker to leave the image out. A relative path stays text.
+`Ctrl+V` attaches the image on the clipboard, such as a screenshot, when it is
+at most 20 MiB. The composer shows it as `[Image #1]`. Delete the marker to
+leave the image out. This works on macOS only for now. A pasted or dropped path
+stays text.
 
 ### Slash commands
 
@@ -71,6 +72,7 @@ Type `/` in the composer to open the command palette (`Up`/`Down` to select,
 | `Up` / `Down` | Move across lines in a multi-line draft, or recall previous / next prompt at the top/bottom edge |
 | `Ctrl+R` | Search earlier prompts for the text you type (`Ctrl+R` again for an older match, `Enter` to edit it in the composer, `Esc` to go back to your draft) |
 | `Shift+Tab` | Switch permission mode between `workspace-write` and `read-only` (from `full-access`, back to `workspace-write`) |
+| `Ctrl+V` | Attach the image on the clipboard (macOS only for now) |
 | `Ctrl+G` | Edit the current prompt in `$VISUAL` or `$EDITOR` |
 | `Ctrl+O` | Open the tool call view: every tool call this session, the selected one with its full command and output (`Esc` returns to the chat; the turn keeps running) |
 | `Ctrl+Z` | Undo the last composer edit |

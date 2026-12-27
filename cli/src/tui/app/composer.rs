@@ -11,9 +11,10 @@
 
 use std::ops::Range;
 
-use sakanacode_core::protocol::Attachment;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+use super::clipboard_image::Png;
 
 /// Undo steps kept. A run of typing collapses into one, so this is deeper
 /// than it looks; the cap is only here to bound a long-lived buffer.
@@ -28,7 +29,7 @@ const PASTE_BLOCK_LINES: usize = 10;
 #[derive(Clone, Debug)]
 enum Pasted {
     Text(String),
-    Image(Attachment),
+    Image(Png),
 }
 
 /// Paste labels in a text as `(start, index into pastes)`, in text order.
@@ -244,17 +245,11 @@ impl Composer {
         self.coalescing = false;
     }
 
-    /// Insert a marker for each image, with a space between them, as one undo
-    /// step.
-    pub fn paste_images(&mut self, images: Vec<Attachment>) {
+    /// Insert a marker that stands for `image`, as its own undo step.
+    pub fn paste_image(&mut self, image: Png) {
         self.coalescing = false;
-        for (i, image) in images.into_iter().enumerate() {
-            if i > 0 {
-                self.insert(" ");
-            }
-            let n = self.count_pastes(|p| matches!(p, Pasted::Image(_))) + 1;
-            self.insert_label(image_marker(n), Pasted::Image(image));
-        }
+        let n = self.count_pastes(|p| matches!(p, Pasted::Image(_))) + 1;
+        self.insert_label(image_marker(n), Pasted::Image(image));
         self.coalescing = false;
     }
 
@@ -275,17 +270,17 @@ impl Composer {
             .count()
     }
 
-    /// The draft as text alone: every paste label replaced by what was
-    /// pasted, an image's by its path.
+    /// The draft as text alone: every text paste in place of its label, and
+    /// the images left out.
     pub fn expanded(&self) -> String {
-        self.fill_labels(|image| image.path.as_ref().unwrap_or(&image.name).clone())
+        self.fill_labels(|_| String::new())
     }
 
     /// The draft as a message: its text, and the images its markers name.
     ///
     /// The markers are numbered from 1 in text order, so the k-th one names
     /// the k-th image.
-    pub fn message(&self) -> (String, Vec<Attachment>) {
+    pub fn message(&self) -> (String, Vec<Png>) {
         let mut images = Vec::new();
         let text = self.fill_labels(|image| {
             images.push(image.clone());
@@ -296,14 +291,14 @@ impl Composer {
 
     /// The text with every text paste in place of its label, and what `image`
     /// returns in place of each image's.
-    fn fill_labels(&self, mut image: impl FnMut(&Attachment) -> String) -> String {
+    fn fill_labels(&self, mut image: impl FnMut(&Png) -> String) -> String {
         let mut out = String::new();
         let mut at = 0;
         for (range, &(_, paste)) in self.label_ranges().into_iter().zip(&self.labels) {
             out.push_str(&self.text[at..range.start]);
             match &self.pastes[paste].1 {
                 Pasted::Text(text) => out.push_str(text),
-                Pasted::Image(attachment) => out.push_str(&image(attachment)),
+                Pasted::Image(png) => out.push_str(&image(png)),
             }
             at = range.end;
         }
@@ -624,6 +619,7 @@ fn col_offset(line: &str, col: usize) -> usize {
 // Pure buffer behavior; the keymap that reaches it is tested in `keys`.
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::png;
     use super::*;
 
     /// A composer holding `text` with the cursor at `|`.
@@ -856,27 +852,16 @@ mod tests {
         assert_eq!(c.cursor, 2 + label.len());
     }
 
-    fn image(path: &str) -> Attachment {
-        Attachment {
-            name: path.to_string(),
-            mime: "image/png".into(),
-            size: 1,
-            sha256: String::new(),
-            path: Some(path.to_string()),
-            data_url: String::new(),
-        }
-    }
-
-    /// Images and text pastes count apart, and one paste is one undo step.
     #[test]
     fn images_go_in_as_markers_numbered_apart_from_text_pastes() {
         let mut c = pasted(12);
         c.insert(" ");
-        c.paste_images(vec![image("/a.png"), image("/b.png")]);
-        let images = "see [Pasted text #1 +12 lines] [Image #1] [Image #2]";
+        c.paste_image(png("a"));
+        c.paste_image(png("b"));
+        let images = "see [Pasted text #1 +12 lines] [Image #1][Image #2]";
         assert_eq!(shown(&c), format!("{images}|"));
         c.paste(&"x".repeat(PASTE_BLOCK_CHARS + 1));
-        c.paste_images(vec![image("/c.png")]);
+        c.paste_image(png("c"));
         assert_eq!(
             shown(&c),
             format!("{images}[Pasted text #2 1001 chars][Image #3]|")
@@ -885,41 +870,48 @@ mod tests {
         assert!(c.undo() && c.undo());
         assert_eq!(shown(&c), format!("{images}|"));
         assert!(c.undo());
+        assert_eq!(shown(&c), "see [Pasted text #1 +12 lines] [Image #1]|");
+        assert_eq!(c.message().1, [png("a")]);
+        assert!(c.undo());
         assert_eq!(shown(&c), "see [Pasted text #1 +12 lines] |");
         assert_eq!(c.message().1, []);
     }
 
-    /// The message numbers the markers left in the draft by their place in
-    /// it.
     #[test]
     fn a_message_holds_the_images_still_marked_in_text_order() {
         let mut c = at("|");
-        c.paste_images(vec![image("/a.png"), image("/b.png")]);
+        c.paste_image(png("a"));
+        c.insert(" ");
+        c.paste_image(png("b"));
         c.home();
-        c.paste_images(vec![image("/c.png")]);
+        c.paste_image(png("c"));
         c.insert(" vs [Image #9] ");
         assert_eq!(c.text, "[Image #3] vs [Image #9] [Image #1] [Image #2]");
         assert_eq!(
             c.message(),
             (
                 "[Image #1] vs [Image #9] [Image #2] [Image #3]".to_string(),
-                vec![image("/c.png"), image("/a.png"), image("/b.png")]
+                vec![png("c"), png("a"), png("b")]
             )
         );
-        assert_eq!(c.expanded(), "/c.png vs [Image #9] /a.png /b.png");
+        assert_eq!(c.expanded(), " vs [Image #9]  ");
 
         c.delete_forward();
         assert_eq!(shown(&c), "[Image #3] vs [Image #9] | [Image #2]");
-        assert_eq!(c.message().1, [image("/c.png"), image("/b.png")]);
+        assert_eq!(c.message().1, [png("c"), png("b")]);
+        assert!(c.undo());
+        assert_eq!(c.message().1.len(), 3);
+
+        c.set(c.expanded());
+        assert_eq!(c.message().1, []);
         assert!(c.undo());
         assert_eq!(c.message().1.len(), 3);
     }
 
-    /// A marker is a label: the cursor steps over it, and it wraps whole.
     #[test]
     fn an_image_marker_moves_and_wraps_as_one_unit() {
         let mut c = at("ab|");
-        c.paste_images(vec![image("/a.png")]);
+        c.paste_image(png("a"));
         c.insert("cd");
         let rows = c.rows("[Image #1]".len() + 1);
         let wrapped: Vec<&str> = rows.iter().map(|r| &c.text[r.clone()]).collect();

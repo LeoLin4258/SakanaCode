@@ -453,16 +453,11 @@ mod tests {
         assert!(rows[cursor.y as usize].starts_with("› word00"));
     }
 
-    /// An image marker paints as a chip, like a paste label; the same words
-    /// typed by hand paint as text.
     #[tokio::test]
     async fn an_image_marker_paints_as_a_chip() {
-        let ws = tempfile::tempdir().unwrap();
-        let image = ws.path().join("chip.png");
-        std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
-        let mut app = mk_in(ws.path().to_path_buf());
+        let mut app = mk();
         typ(&mut app, "[Image #7] ");
-        app.on_term_event(crossterm::event::Event::Paste(image.display().to_string()));
+        paste_png(&mut app, "chip");
         assert_eq!(app.composer.text, "[Image #7] [Image #1]");
 
         let h = app.tail_height(60, u16::MAX);
