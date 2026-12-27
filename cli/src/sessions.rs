@@ -303,8 +303,8 @@ pub fn fork_session(store: &SessionStore, cwd: &Path, source_id: &str) -> Result
     copied.map(|()| id)
 }
 
-/// Delete session `id` of `cwd`: its transcript, every file kept beside it
-/// and its row in `store`.
+/// Delete session `id` of `cwd`: its transcript, every file kept beside it,
+/// the record of its relocation into `cwd` and its row in `store`.
 ///
 /// # Errors
 ///
@@ -340,13 +340,23 @@ pub fn delete_session(store: &SessionStore, cwd: &Path, id: &str) -> Result<()> 
     })
 }
 
-/// Remove the files of session `id`, checking that the transcript is gone:
-/// the core reports success for a folder it cannot list.
+/// Remove the files of session `id` and the record of its relocation,
+/// checking that the transcript is gone: the core reports success for a
+/// folder it cannot list.
 fn remove_files(cwd: &Path, id: &str) -> Result<()> {
     transcript::remove_session_files(cwd, id)?;
     let path = session_file_path(cwd, id);
     anyhow::ensure!(!path.try_exists()?, "{} is still there", path.display());
-    Ok(())
+    // A session that was moved into `cwd` left a record of the move there. It
+    // names the session and both folders, so it goes with the session. After
+    // the transcript: a session that outlives a failed deletion keeps it.
+    let relocation = transcript::relocation_metadata_path(cwd, id);
+    match std::fs::remove_file(&relocation) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("cannot remove {}", relocation.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The name for a fork of `source`: its label with a `(fork)` suffix,
@@ -749,9 +759,10 @@ mod tests {
     const NEIGHBOUR: &str = "0000000002000-bbbbbbbb";
 
     /// Two named sessions, each with an attachment and an event log beside
-    /// its transcript.
+    /// its transcript, and the record of a relocation into `cwd`.
     fn seed_two_sessions(cwd: &Path) -> SessionStore {
         let store = store_in(cwd);
+        std::fs::create_dir_all(transcript::relocation_dir(cwd)).unwrap();
         for (id, name) in [(DOOMED, "doomed"), (NEIGHBOUR, "neighbour")] {
             seed_session(cwd, id, &[("user", "look at this"), ("assistant", "ok")]);
             let transcript = session_file_path(cwd, id);
@@ -760,6 +771,7 @@ mod tests {
             let files = transcript.with_extension("files");
             std::fs::create_dir(&files).unwrap();
             std::fs::write(files.join("shot.png"), "png").unwrap();
+            std::fs::write(transcript::relocation_metadata_path(cwd, id), "{}").unwrap();
         }
         store.backfill(cwd).unwrap();
         store
@@ -767,7 +779,15 @@ mod tests {
 
     /// The names in the sessions folder, sorted.
     fn files_in_sessions(cwd: &Path) -> Vec<String> {
-        let mut names: Vec<_> = std::fs::read_dir(transcript::sessions_dir(cwd))
+        names_in(&transcript::sessions_dir(cwd))
+    }
+
+    fn relocation_records(cwd: &Path) -> Vec<String> {
+        names_in(&transcript::relocation_dir(cwd))
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(folder)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
@@ -789,6 +809,7 @@ mod tests {
         delete_session(&store, &cwd, DOOMED).unwrap();
 
         assert_eq!(files_in_sessions(&cwd), files_of(NEIGHBOUR));
+        assert_eq!(relocation_records(&cwd), [format!("{NEIGHBOUR}.json")]);
         assert_eq!(store.get(DOOMED).unwrap(), None);
         assert_eq!(store.get(NEIGHBOUR).unwrap(), neighbour);
         assert_eq!(
@@ -808,6 +829,7 @@ mod tests {
         let cwd = tmp_dir("delete_open");
         let store = seed_two_sessions(&cwd);
         let (files, row) = (files_in_sessions(&cwd), store.get(DOOMED).unwrap());
+        let records = relocation_records(&cwd);
 
         let open = Transcript::open(&cwd, DOOMED);
         let error = delete_session(&store, &cwd, DOOMED).unwrap_err();
@@ -817,6 +839,7 @@ mod tests {
             Some(OpenSessionError::SessionInUse { session_id }) if session_id == DOOMED
         ));
         assert_eq!(files_in_sessions(&cwd), files);
+        assert_eq!(relocation_records(&cwd), records);
         assert_eq!(store.get(DOOMED).unwrap(), row);
 
         drop(open);
@@ -838,6 +861,7 @@ mod tests {
             let cwd = tmp_dir(&format!("delete_denied_{mode:o}"));
             let store = seed_two_sessions(&cwd);
             let row = store.get(DOOMED).unwrap();
+            let records = relocation_records(&cwd);
             let folder = transcript::sessions_dir(&cwd);
             let set_mode = |mode| {
                 std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -849,6 +873,7 @@ mod tests {
 
             assert!(deleted.is_err(), "{mode:o}");
             assert_eq!(store.get(DOOMED).unwrap(), row, "{mode:o}");
+            assert_eq!(relocation_records(&cwd), records, "{mode:o}");
             let listed = resolve_session(&store, &cwd, "doomed").expect("still listed");
             assert_eq!(listed.transcript.turns, 1, "{mode:o}");
 
