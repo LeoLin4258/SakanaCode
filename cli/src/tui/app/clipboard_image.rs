@@ -113,10 +113,13 @@ pub(super) fn keep(
         // `core` types a file by its content, and an animated PNG is another
         // type to it, one it does not take from a tool either
         // (`tools::media::validate`). Once sent, a session keeps its images.
+        // Counted along the message: the draft numbers its markers in the
+        // order they were pasted, which the name of the file does not follow.
         anyhow::ensure!(
             file.mime == "image/png",
-            "{} is {}, not image/png",
-            file.name,
+            "image {} of {} in the message is {}, not image/png",
+            i + 1,
+            images.len(),
             file.mime
         );
         files.push(file);
@@ -227,7 +230,7 @@ mod tests {
         let refused = keep(&[png("a"), animated], temp.path(), ws.path(), "s").unwrap_err();
         assert_eq!(
             refused.to_string(),
-            "clipboard-2.png is image/apng, not image/png"
+            "image 2 of 2 in the message is image/apng, not image/png"
         );
         assert_eq!(entries(temp.path()), 0);
         assert!(!ws.path().join(".sakana").exists());

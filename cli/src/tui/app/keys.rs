@@ -307,25 +307,32 @@ impl App {
         if text.is_empty() {
             return;
         }
-        let recall = self.composer.expanded().trim().to_string();
         // Built-ins run locally; middleware commands go to the session marked
         // as commands so middleware can handle them instead of treating them
         // as ordinary prompts.
         let mut is_cmd = false;
-        if let Some((name, _)) = slash::parse(&text) {
+        if let Some((name, args)) = slash::parse(&text) {
             is_cmd = slash::extension_command(&name, &self.ext_cmds).is_some();
             if !is_cmd {
+                // A built-in takes text and clears the draft, and `Up` brings
+                // back text alone: the image would be gone for good.
+                if !images.is_empty() {
+                    self.note(format!("· /{name} takes no image. The draft is kept."));
+                    return;
+                }
                 // Recorded like any other line: a shell's history keeps its
                 // commands too, and `/model` is as worth recalling as a prompt.
-                self.remember(&recall);
+                self.remember(&text);
                 self.composer.clear_submitted();
-                // Only the argument is read from the text without images:
-                // `[Image #1] /exit` is a prompt, and reads as a command there.
-                let (_, args) = slash::parse(&recall).unwrap_or_default();
                 self.run_slash(&name, &args);
                 return;
             }
         }
+        // History holds text alone, so it gets the draft without its images.
+        // A prompt that reads as a command that way is left out: recalled, it
+        // would run as one.
+        let recall = self.composer.expanded().trim().to_string();
+        let recall = (is_cmd || slash::parse(&recall).is_none()).then_some(recall);
         let temp = std::env::temp_dir();
         let attachments = match clipboard_image::keep(&images, &temp, &self.cwd, &self.session_id) {
             Ok(kept) => kept,
@@ -337,7 +344,9 @@ impl App {
             }
         };
         self.composer.clear_submitted();
-        self.remember(&recall);
+        if let Some(recall) = recall {
+            self.remember(&recall);
+        }
         self.send(text, attachments, is_cmd);
     }
 
@@ -1125,13 +1134,50 @@ mod tests {
         app.on_term_event(k(KeyCode::Enter));
         assert!(app.composer.is_empty());
         assert_eq!(app.history.entries(), ["see this"]);
+    }
 
-        app.op = Operation::Idle(None);
-        typ(&mut app, "/edit crop ");
+    /// A built-in command would clear the draft and run on its text alone.
+    /// With an image in the draft it does not run, typed right or wrong.
+    #[tokio::test]
+    async fn a_built_in_command_keeps_a_draft_with_an_image() {
+        let (mut app, _ws) = mk_ws();
+        app.set_ext_cmds(vec![sakanacode_core::middleware::ExtCmd {
+            module_id: "@test/commands".to_string(),
+            name: "deploy".to_string(),
+            descriptions: std::collections::HashMap::new(),
+        }]);
+        for (typed, name) in [("/edit crop ", "edit"), ("/deploy", "deploy[image")] {
+            typ(&mut app, typed);
+            paste_png(&mut app, "a");
+            let draft = app.composer.text.clone();
+            app.on_term_event(k(KeyCode::Enter));
+
+            assert_eq!(app.composer.text, draft);
+            assert_eq!(app.composer.message().1, [png("a")]);
+            assert!(matches!(
+                app.transcript.blocks(),
+                [.., Block::Raw(t)] if *t == format!("· /{name} takes no image. The draft is kept.")
+            ));
+            assert_eq!(app.take_request(), None);
+            assert!(!app.is_busy() && app.history.entries().is_empty());
+            app.composer.reset();
+        }
+    }
+
+    /// `[Image #1] /exit` is a prompt. Its text without the image is a
+    /// command, which `Up` and Enter would run.
+    #[tokio::test]
+    async fn a_prompt_that_reads_as_a_command_without_its_image_is_not_recalled() {
+        let (mut app, convo, ws) = mk_live_ws();
         paste_png(&mut app, "a");
+        typ(&mut app, " /exit");
         app.on_term_event(k(KeyCode::Enter));
-        assert_eq!(app.take_request(), Some(Request::Edit("crop".to_owned())));
-        assert_eq!(app.history.entries(), ["see this", "/edit crop"]);
+        assert_eq!(
+            received(&convo, &ws, "[Image #1] /exit").await,
+            [("clipboard-1.png".to_owned(), png("a"))]
+        );
+        assert!(!app.should_quit);
+        assert!(app.history.entries().is_empty());
     }
 
     /// The first Esc only arms and says so above the composer; the second
