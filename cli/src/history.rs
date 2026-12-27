@@ -28,8 +28,8 @@ pub struct Entry {
     /// The text as it was sent.
     pub text: String,
     /// The files of the images sent with it: the k-th holds the image that
-    /// `[Image #k]` names in `text`. Each comes with which copy of that marker
-    /// was the image's own, counted from 0.
+    /// `[Image #k]` names in `text`. Each comes with the byte in `text` where
+    /// the image's own marker starts.
     pub images: Vec<(usize, PathBuf)>,
 }
 

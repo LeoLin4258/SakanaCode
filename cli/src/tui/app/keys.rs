@@ -323,7 +323,7 @@ impl App {
                 return;
             }
         }
-        let (copies, images): (Vec<_>, Vec<_>) = images.into_iter().unzip();
+        let (markers, images): (Vec<_>, Vec<_>) = images.into_iter().unzip();
         let temp = std::env::temp_dir();
         let attachments = match clipboard_image::keep(&images, &temp, &self.cwd, &self.session_id) {
             Ok(kept) => kept,
@@ -345,7 +345,7 @@ impl App {
             .collect();
         self.remember(Entry {
             text: text.clone(),
-            images: copies.into_iter().zip(files.unwrap_or_default()).collect(),
+            images: markers.into_iter().zip(files.unwrap_or_default()).collect(),
         });
         self.send(text, attachments, is_cmd);
     }
@@ -1281,6 +1281,31 @@ mod tests {
             app.on_term_event(k(KeyCode::Enter));
             assert_eq!(received_nth(&convo, &ws, 1, text).await, sent(&["a", "b"]));
         }
+    }
+
+    /// Words left over from a deleted image read like the marker of another
+    /// once the numbers move down. The image stays on its own marker.
+    #[tokio::test]
+    async fn a_recalled_image_stays_on_its_own_marker_beside_leftover_words() {
+        let (mut app, convo, ws) = mk_live_ws();
+        paste_png(&mut app, "a");
+        paste_png(&mut app, "b");
+        app.on_term_event(k(KeyCode::Home));
+        app.on_term_event(k(KeyCode::Delete));
+        typ(&mut app, "[Image #1] ");
+        assert_eq!(app.composer.text, "[Image #1] [Image #2]");
+        app.on_term_event(k(KeyCode::Enter));
+        let first = "[Image #1] [Image #1]";
+        assert_eq!(received(&convo, &ws, first).await, sent(&["b"]));
+        stop(&mut app);
+
+        app.on_term_event(k(KeyCode::Up));
+        app.on_term_event(k(KeyCode::Home));
+        app.on_term_event(k(KeyCode::Delete));
+        let text = "Image #1] [Image #1]";
+        assert_eq!(app.composer.text, text);
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(received_nth(&convo, &ws, 1, text).await, sent(&["b"]));
     }
 
     /// A copy typed by hand is text again after a recall and after the

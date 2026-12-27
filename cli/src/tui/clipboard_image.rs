@@ -160,7 +160,6 @@ pub(super) fn is_kept(file: &Path) -> bool {
 /// The image on the system clipboard, or `None` when it holds none. The error
 /// is a notice for the user.
 pub(super) fn read() -> Result<Option<Png>, String> {
-    // One limit for all of it: a read on Linux runs up to four programs.
     let deadline = Instant::now() + READ_LIMIT;
     read_on(std::env::consts::OS, |program, args| {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -270,7 +269,7 @@ fn read_on(
                     }
                     Err(failure) => {
                         failures.push(failure.notice(reader.program));
-                        // The time of this read is used up.
+                        // Another program would only add to the wait.
                         if matches!(failure, Failure::TimedOut) {
                             break;
                         }

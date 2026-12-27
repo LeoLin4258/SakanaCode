@@ -41,8 +41,8 @@ pub struct Message {
     /// The trimmed text, with the images numbered from 1 without a gap.
     pub text: String,
     /// The images in the order of their numbers: the k-th is the one
-    /// `[Image #k]` names in `text`. Each comes with which copy of that marker
-    /// is its own, counted from 0.
+    /// `[Image #k]` names in `text`. Each comes with the byte in `text` where
+    /// its own marker starts.
     pub images: Vec<(usize, Image)>,
 }
 
@@ -52,8 +52,8 @@ struct Marked<'a> {
     /// Its index in the pastes.
     paste: usize,
     image: &'a Image,
-    /// Which copy of its marker in the expanded draft is its own, from 0.
-    copy: usize,
+    /// The byte in the expanded draft where its marker starts.
+    at: usize,
 }
 
 /// Paste labels in a text as `(start, index into pastes)`, in text order.
@@ -222,11 +222,12 @@ impl Composer {
 
     /// Replace the whole buffer with a past prompt, its images marked again.
     pub fn recall(&mut self, entry: Entry) {
-        let images = (1..)
+        let mut labels: Labels = (1..)
             .zip(entry.images)
-            .map(|(n, (copy, file))| (self.keep_image(n, Image::Kept(file)), copy))
+            .map(|(n, (at, file))| (at, self.keep_image(n, Image::Kept(file))))
             .collect();
-        self.replace_marked(entry.text, images);
+        labels.sort_unstable();
+        self.replace(entry.text, labels);
     }
 
     /// Replace the whole buffer with what an editor made of the draft.
@@ -234,22 +235,17 @@ impl Composer {
     /// The editor gets [`Composer::expanded`]. An image keeps its number while
     /// its marker is still in the text, and is gone when it is not.
     pub fn set_edited(&mut self, text: String) {
-        let (_, marked) = self.expand();
-        let images = marked.into_values().map(|m| (m.paste, m.copy)).collect();
-        self.replace_marked(text, images);
-    }
-
-    /// Replace the whole buffer, with each image, given as its paste and a
-    /// count from 0, live at that copy of its marker in `text`. With fewer
-    /// copies it is live at the first, and with none it is left out.
-    fn replace_marked(&mut self, text: String, images: Vec<(usize, usize)>) {
-        let mut labels: Labels = images
-            .into_iter()
-            .filter_map(|(paste, copy)| {
-                let marker = self.pastes[paste].0.as_str();
-                let copies: Vec<usize> = text.match_indices(marker).map(|(at, _)| at).collect();
-                let at = copies.get(copy).or(copies.first())?;
-                Some((*at, paste))
+        let (draft, marked) = self.expand();
+        let mut labels: Labels = marked
+            .into_values()
+            .filter_map(|m| {
+                let marker = self.pastes[m.paste].0.as_str();
+                // The text may hold the words of the marker more than once.
+                // The image stays on the copy it was on, counted from the
+                // start, or goes to the first when fewer are left.
+                let copy = draft[..m.at].matches(marker).count();
+                let nth = text.match_indices(marker).map(|(at, _)| at).nth(copy);
+                Some((nth.or_else(|| text.find(marker))?, m.paste))
             })
             .collect();
         labels.sort_unstable();
@@ -363,8 +359,8 @@ impl Composer {
             match &self.pastes[paste] {
                 (_, Pasted::Text(text)) => out.push_str(text),
                 (marker, Pasted::Image(n, image)) => {
-                    let copy = out.matches(marker.as_str()).count();
-                    marked.insert(*n, Marked { paste, image, copy });
+                    let at = out.len();
+                    marked.insert(*n, Marked { paste, image, at });
                     out.push_str(marker);
                 }
             }
@@ -379,18 +375,38 @@ impl Composer {
     /// The images are numbered from 1 in the order of their numbers in the
     /// draft, and every copy of a marker gets the new number of its image.
     pub fn message(&self) -> Message {
-        let (text, marked) = self.expand();
-        let mut text = text.trim().to_string();
-        // A new number is never above the old one, so in ascending order no
-        // marker is renumbered twice.
-        for (new, &old) in (1..).zip(marked.keys()) {
-            text = text.replace(&image_marker(old), &image_marker(new));
+        let (draft, marked) = self.expand();
+        // Every copy of a marker in the draft: where it starts, how long it
+        // is, the new number of its image, and whether it is the image's own.
+        let mut copies = Vec::new();
+        for (new, (&old, m)) in (1..).zip(&marked) {
+            let marker = image_marker(old);
+            let found = draft.match_indices(marker.as_str());
+            copies.extend(found.map(|(at, copy)| (at, copy.len(), new, at == m.at)));
         }
+        copies.sort_unstable();
+
+        let mut text = String::new();
+        let mut own = Vec::new();
+        let mut from = 0;
+        for (at, len, new, is_own) in copies {
+            text.push_str(&draft[from..at]);
+            if is_own {
+                own.push((new, text.len()));
+            }
+            text.push_str(&image_marker(new));
+            from = at + len;
+        }
+        text.push_str(&draft[from..]);
+        own.sort_unstable();
+
+        let lead = text.len() - text.trim_start().len();
         Message {
-            text,
-            images: marked
-                .into_values()
-                .map(|m| (m.copy, m.image.clone()))
+            text: text.trim().to_string(),
+            images: own
+                .into_iter()
+                .zip(marked.into_values())
+                .map(|((_, at), m)| (at - lead, m.image.clone()))
                 .collect(),
         }
     }
@@ -715,7 +731,6 @@ mod tests {
         Image::Pasted(png(tag))
     }
 
-    /// The images sending the draft sends.
     fn sent_images(c: &Composer) -> Vec<Image> {
         let (_, images): (Vec<usize>, _) = c.message().images.into_iter().unzip();
         images
