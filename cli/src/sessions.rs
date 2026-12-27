@@ -130,50 +130,47 @@ pub fn resolve_session(store: &SessionStore, cwd: &Path, needle: &str) -> Option
     .or_else(|| unique_match(&sessions, |s| s.transcript.id.ends_with(needle)))
 }
 
-/// Resolve `needle` with [`resolve_session`], or explain that nothing matched.
+/// Resolve `needle` to the session that `sessions delete` would remove.
 ///
-/// # Errors
-///
-/// When no session in `cwd` matches `needle`, or several do.
-pub fn find_session(store: &SessionStore, cwd: &Path, needle: &str) -> Result<SessionSummary> {
-    resolve_session(store, cwd, needle).ok_or_else(|| {
-        anyhow::anyhow!(
-            "no session in {} matches {needle:?} \
-             (an ambiguous prefix counts as no match; `sakana resume` lists them)",
-            cwd.display()
-        )
-    })
-}
-
-/// Resolve `needle` as [`find_session`] does, or to an unlisted session.
+/// `needle` resolves as [`resolve_session`] does.
 ///
 /// [`list_sessions`] omits a session with no user message, and one whose
 /// deletion stopped halfway. Only the full id finds such a session.
 ///
 /// # Errors
 ///
-/// When nothing in `cwd` matches `needle`, when several sessions do, or when
-/// `store` cannot be read.
+/// When no single session in `cwd` matches `needle`, or when `store` cannot
+/// be read.
 pub fn find_deletable(store: &SessionStore, cwd: &Path, needle: &str) -> Result<SessionSummary> {
-    find_session(store, cwd, needle).or_else(|no_match| {
-        let row = store
-            .list(Some(cwd))?
-            .into_iter()
-            .find(|row| row.id == needle.trim())
-            .ok_or(no_match)?;
-        Ok(SessionSummary {
-            name: row.name,
-            transcript: TranscriptSummary {
-                id: row.id,
-                created_ms: row.created_ms,
-                updated_ms: row.updated_ms,
-                turns: usize::try_from(row.turns)?,
-                title: row.title,
-                preview: Vec::new(),
-                compacted: false,
-                damaged: false,
-            },
-        })
+    let needle = needle.trim();
+    if let Some(session) = resolve_session(store, cwd, needle) {
+        return Ok(session);
+    }
+    let row = store
+        .list(Some(cwd))?
+        .into_iter()
+        .find(|row| row.id == needle)
+        // Without the argument: it can be the name of a session that was
+        // just deleted, and the log file keeps every error.
+        .with_context(|| {
+            format!(
+                "no session in {} matches the argument \
+                 (an ambiguous name or prefix counts as no match; `sakana resume` lists them)",
+                cwd.display()
+            )
+        })?;
+    Ok(SessionSummary {
+        name: row.name,
+        transcript: TranscriptSummary {
+            id: row.id,
+            created_ms: row.created_ms,
+            updated_ms: row.updated_ms,
+            turns: usize::try_from(row.turns)?,
+            title: row.title,
+            preview: Vec::new(),
+            compacted: false,
+            damaged: false,
+        },
     })
 }
 

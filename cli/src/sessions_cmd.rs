@@ -29,18 +29,21 @@ pub fn delete(cwd: &Path, needle: &str, yes: bool) -> Result<()> {
     let id = &session.transcript.id;
     // Pasted text or model output: an escape sequence would reach the terminal.
     let label = session.label().replace(char::is_control, " ");
+    // Every error is written to the log file, where a name or the first
+    // prompt of an unnamed session would outlive the session. So the errors
+    // name the session by its id alone and do not repeat the argument.
     if yes {
         // A script that runs the same command twice must not go on to delete
         // a session with a similar name.
         anyhow::ensure!(
             session.is_exactly(needle),
-            "{needle:?} matches session \"{label}\" ({id}) only partially; \
+            "the argument matches session {id} only partially; \
              `--yes` needs the full id or the exact name"
         );
     } else {
         anyhow::ensure!(
             std::io::stdin().is_terminal(),
-            "cannot ask before deleting session \"{label}\" ({id}): stdin is not a terminal. \
+            "cannot ask before deleting session {id}: stdin is not a terminal. \
              Pass `--yes` with the full id or the exact name to delete without asking."
         );
         let mut stderr = std::io::stderr().lock();

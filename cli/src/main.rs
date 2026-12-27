@@ -285,7 +285,13 @@ fn resolve_resume(
     last: bool,
 ) -> Result<tui::Resume> {
     if let Some(needle) = needle {
-        let session = sessions::find_session(store, cwd, needle)?;
+        let session = sessions::resolve_session(store, cwd, needle).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no session in {} matches {needle:?} \
+                 (an ambiguous prefix counts as no match; `sakana resume` lists them)",
+                cwd.display()
+            )
+        })?;
         return Ok(tui::Resume::Session(resumable(session)?));
     }
     if last {
