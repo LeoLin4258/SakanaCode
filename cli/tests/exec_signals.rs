@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+mod common;
+
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -9,47 +9,17 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use common::mock_server::{serve, stream};
+
 const COMMAND: &str =
     "for _ in $(seq 600); do [ -e finish ] && exit; echo >> beat; sleep 0.1; done";
 
-fn serve_model() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            std::thread::spawn(move || answer(stream.unwrap()));
-        }
-    });
-    url
-}
-
-fn answer(stream: TcpStream) {
-    let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line).unwrap();
-    let mut length = 0;
-    loop {
-        let mut header = String::new();
-        reader.read_line(&mut header).unwrap();
-        let Some((name, value)) = header.trim().split_once(':') else {
-            break;
-        };
-        if name.eq_ignore_ascii_case("content-length") {
-            length = value.trim().parse().unwrap();
-        }
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).unwrap();
-
-    let (status, events) = if !request_line.starts_with("POST /v1/responses ") {
-        ("404 Not Found", vec![])
-    } else if String::from_utf8_lossy(&body).contains("function_call_output") {
-        let text = json!({"type": "response.output_text.delta", "delta": "done"});
-        ("200 OK", vec![text, json!({"type": "response.completed"})])
-    } else {
+/// The replies of a model that runs [`COMMAND`] and then says "done".
+fn run_the_command() -> Vec<String> {
+    let call = stream(&[
         // More than a pipe holds, for the test that never reads stdout.
-        let text = json!({"type": "response.output_text.delta", "delta": "x".repeat(100_000)});
-        let call = json!({
+        json!({"type": "response.output_text.delta", "delta": "x".repeat(100_000)}),
+        json!({
             "type": "response.output_item.done",
             "output_index": 0,
             "item": {
@@ -58,19 +28,10 @@ fn answer(stream: TcpStream) {
                 "name": "bash",
                 "arguments": json!({"command": COMMAND}).to_string(),
             },
-        });
-        (
-            "200 OK",
-            vec![text, call, json!({"type": "response.completed"})],
-        )
-    };
-    let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
-    let _ = write!(
-        reader.get_mut(),
-        "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\n\
-         content-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    );
+        }),
+    ]);
+    let answer = stream(&[json!({"type": "response.output_text.delta", "delta": "done"})]);
+    vec![call, answer]
 }
 
 fn sakana_exec(dir: &Path) -> Command {
@@ -82,7 +43,7 @@ fn sakana_exec(dir: &Path) -> Command {
         .env("HOME", dir)
         .env("SAKANA_HOME", dir.join("home"))
         .env("SAKANA_API_KEY", "test")
-        .env("SAKANA_BASE_URL", serve_model())
+        .env("SAKANA_BASE_URL", serve(run_the_command()))
         .env("NO_PROXY", "127.0.0.1")
         .env_remove("SAKANA_MODEL")
         .env_remove("SAKANA_REASONING_EFFORT")
