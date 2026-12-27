@@ -71,7 +71,6 @@ enum Failure {
 }
 
 impl Failure {
-    /// The notice for the user that `program` failed this way.
     fn notice(&self, program: &str) -> String {
         match self {
             Self::NotInstalled => format!("{program} is not installed"),
@@ -285,7 +284,6 @@ fn read_on(
     }
 }
 
-/// The notice for the user that the clipboard could not be read.
 fn could_not_read(reason: &str) -> String {
     format!("Could not read the clipboard: {reason}")
 }
@@ -419,7 +417,6 @@ mod tests {
         format!(r"printf '\211PNG\r\n\032\n\000\000\000\015IHDR{zeros}{tag}'")
     }
 
-    /// The script of a program that hangs.
     #[cfg(unix)]
     const HANGS: &str = "sleep 60";
     // The limit of a program that hangs, and of one that answers, which a busy

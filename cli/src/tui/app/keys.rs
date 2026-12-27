@@ -1001,7 +1001,6 @@ mod tests {
         tags.iter().enumerate().map(named).collect()
     }
 
-    /// The text of every prompt in the history.
     fn recorded(app: &App) -> Vec<&str> {
         app.history
             .entries()
@@ -1410,7 +1409,6 @@ mod tests {
         );
     }
 
-    /// The next run has the words, and nothing behind them.
     #[tokio::test]
     async fn a_prompt_of_an_earlier_run_comes_back_as_text() {
         let (mut app, ws) = mk_ws();
@@ -1572,7 +1570,7 @@ mod tests {
     }
 
     /// The editor gets a text paste as its content and a marker as it reads,
-    /// the number of a deleted one before it included.
+    /// with the gap that a deleted image left in the numbers.
     #[tokio::test]
     async fn the_editor_gets_the_markers_as_text() {
         let mut app = mk();

@@ -198,7 +198,6 @@ mod tests {
         ws.path().join(".sakana/history.jsonl")
     }
 
-    /// The text of every entry.
     fn texts(h: &History) -> Vec<&str> {
         h.entries().iter().map(|e| e.text.as_str()).collect()
     }
