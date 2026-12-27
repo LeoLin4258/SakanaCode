@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use sakanacode_core::session::store::SessionStore;
-use sakanacode_core::transcript::session_file_path;
+use sakanacode_core::transcript::{relocation_metadata_path, session_file_path};
 use tempfile::TempDir;
 
 const HUNT: &str = "0000000001000-aaaaaaaa";
@@ -42,6 +42,10 @@ impl Setup {
     /// its name.
     fn name_sidecar(&self, id: &str) -> PathBuf {
         self.transcript(id).with_extension("name")
+    }
+
+    fn relocation_record(&self, id: &str) -> PathBuf {
+        relocation_metadata_path(self.workspace.path(), id)
     }
 
     fn log(&self) -> String {
@@ -301,6 +305,52 @@ fn a_deletion_that_stopped_halfway_can_be_finished() {
     assert!(setup.is_whole(HUNT_2));
 
     assert_eq!(setup.delete(&[HUNT, "--yes"]).status.code(), Some(1));
+}
+
+/// A session that was moved into the workspace has a record of the move
+/// there, which holds its id and the path of both folders.
+#[test]
+fn the_relocation_record_is_deleted_with_the_session() {
+    let mut setup = Setup::new();
+    let destination = tempfile::tempdir().unwrap();
+    let store = setup.store();
+    store.backfill(setup.workspace.path()).unwrap();
+    for id in [HUNT, HUNT_2] {
+        store
+            .relocate_session(setup.home.path(), id, destination.path())
+            .unwrap();
+    }
+    setup.workspace = destination;
+    assert!(setup.relocation_record(HUNT).exists() && setup.is_whole(HUNT));
+
+    let deleted = setup.delete(&[HUNT, "--yes"]);
+
+    assert!(deleted.status.success(), "{deleted:?}");
+    assert!(!setup.relocation_record(HUNT).exists());
+    assert!(!setup.transcript(HUNT).exists() && !setup.is_indexed(HUNT));
+    assert!(setup.relocation_record(HUNT_2).exists() && setup.is_whole(HUNT_2));
+}
+
+/// The session stays in the index while its relocation record does, so the
+/// same command finishes the deletion later.
+#[test]
+fn a_relocation_record_that_stays_is_deleted_by_a_second_run() {
+    let setup = Setup::new();
+    // A folder in its place cannot be removed as a file.
+    let record = setup.relocation_record(HUNT);
+    std::fs::create_dir_all(&record).unwrap();
+
+    let failed = setup.delete(&[HUNT, "--yes"]);
+
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(record.exists() && setup.is_indexed(HUNT));
+    let stderr = String::from_utf8(failed.stderr).unwrap();
+    assert!(stderr.contains(&format!("{HUNT}.json")), "{stderr:?}");
+
+    std::fs::remove_dir(&record).unwrap();
+    let finished = setup.delete(&[HUNT, "--yes"]);
+    assert!(finished.status.success(), "{finished:?}");
+    assert!(!setup.is_indexed(HUNT) && !setup.transcript(HUNT).exists());
 }
 
 /// With no index to remove the title from, deleting the files alone would
