@@ -631,9 +631,11 @@ pub(crate) mod test_support {
             app.on_term_event(k(KeyCode::Char(c)));
         }
     }
-    /// A PNG by its signature, with `tag` after it to tell one from another.
+    /// A PNG as far as its header chunk, with `tag` after it to tell one from
+    /// another.
     pub(crate) fn png(tag: &str) -> Png {
-        Png::new([b"\x89PNG\r\n\x1a\n", tag.as_bytes()].concat()).unwrap()
+        let header = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
+        Png::new([header.as_slice(), &[0; 17], tag.as_bytes()].concat()).unwrap()
     }
     /// Press Ctrl+V and answer the read it asks for with `clipboard`, the
     /// way `tui::run` does.

@@ -13,13 +13,15 @@ use sakanacode_core::transcript::new_session_id;
 
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+// The start of the chunk every PNG begins with: 13 bytes of `IHDR`.
+const PNG_HEADER: &[u8] = b"\0\0\0\x0dIHDR";
 
 // JavaScript for `osascript`: write the clipboard's image to stdout as a PNG,
 // or nothing when it holds none. A file copied in Finder carries its icon as
 // picture data, and the icon is not the image, so a file counts as none.
 const SCRIPT: &str = include_str!("clipboard_image.js");
 
-/// One PNG image, held in memory. A clone shares the bytes.
+/// One still PNG image, held in memory. A clone shares the bytes.
 #[derive(Clone, PartialEq)]
 pub struct Png(Arc<[u8]>);
 
@@ -28,20 +30,48 @@ impl Png {
     ///
     /// # Errors
     ///
-    /// When they do not start as a PNG does, or are over [`MAX_IMAGE_BYTES`].
-    /// The error is a notice for the user.
+    /// When they are no PNG, are over [`MAX_IMAGE_BYTES`], or are an animated
+    /// PNG. The error is a notice for the user.
     pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
-        if !bytes.starts_with(PNG_SIGNATURE) {
-            return Err("The clipboard did not give a PNG image".to_owned());
-        }
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(format!(
                 "The image on the clipboard is larger than {} MiB",
                 MAX_IMAGE_BYTES / (1024 * 1024)
             ));
         }
+        let chunks = bytes
+            .strip_prefix(PNG_SIGNATURE)
+            .filter(|chunks| chunks.starts_with(PNG_HEADER))
+            .ok_or("The clipboard did not give a PNG image")?;
+        // `core` names a file's type from its content and sends an animated
+        // PNG under a type of its own, which it does not take from a tool
+        // either (`tools::media::validate`). A session keeps what it was sent.
+        if is_animated(chunks) {
+            return Err(
+                "The image on the clipboard is an animated PNG, which cannot be sent".to_owned(),
+            );
+        }
         Ok(Self(bytes.into()))
     }
+}
+
+/// Whether the chunks of a PNG hold an animation: an `acTL` chunk ahead of the
+/// image data.
+fn is_animated(mut chunks: &[u8]) -> bool {
+    // A chunk is the length of its data, its type, the data, and a checksum.
+    while let Some((head, rest)) = chunks.split_first_chunk::<8>() {
+        match &head[4..] {
+            b"acTL" => return true,
+            b"IDAT" => return false,
+            _ => {}
+        }
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let Some(next) = rest.get(len.saturating_add(4)..) else {
+            return false;
+        };
+        chunks = next;
+    }
+    false
 }
 
 // By hand: a derived one would print every byte.
@@ -100,20 +130,7 @@ pub(super) fn keep(
     for (i, image) in images.iter().enumerate() {
         let path = dir.0.join(format!("image-{}.png", i + 1));
         std::fs::write(&path, &image.0).with_context(|| format!("write {}", path.display()))?;
-        let file = attachments::inspect(&path)?;
-        // `core` types a file by its content, and an animated PNG is another
-        // type to it, one it does not take from a tool either
-        // (`tools::media::validate`). Once sent, a session keeps its images.
-        // Counted along the message, as the sent text numbers its markers.
-        // The draft numbers them in the order they were pasted.
-        anyhow::ensure!(
-            file.mime == "image/png",
-            "image {} of {} in the message is {}, not image/png",
-            i + 1,
-            images.len(),
-            file.mime
-        );
-        files.push(file);
+        files.push(attachments::inspect(&path)?);
     }
     attachments::keep(cwd, session_id, files)
 }
@@ -138,7 +155,8 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
 
 #[cfg(not(unix))]
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    // The temporary folder is already the user's own there.
+    // No mode to set there: the folder takes the access rules of the one it
+    // is made in.
     std::fs::create_dir(path)
 }
 
@@ -156,17 +174,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_png_within_the_limit_is_taken() {
+    fn only_a_still_png_within_the_limit_is_taken() {
+        let header = [PNG_SIGNATURE, PNG_HEADER, &[0; 17]].concat();
         let of_len = |len: usize| {
-            let mut bytes = PNG_SIGNATURE.to_vec();
+            let mut bytes = header.clone();
             bytes.resize(len, 0);
             bytes
         };
         assert!(Png::new(of_len(MAX_IMAGE_BYTES)).is_ok());
         assert!(Png::new(of_len(MAX_IMAGE_BYTES + 1)).is_err());
-        for bytes in [b"".as_slice(), b"\x89PNG", b"\xff\xd8\xff\xe0", b"GIF89a"] {
+        for bytes in [
+            b"".as_slice(),
+            b"\x89PNG",
+            PNG_SIGNATURE,
+            b"\xff\xd8\xff\xe0",
+            b"GIF89a",
+        ] {
             assert!(Png::new(bytes.to_vec()).is_err(), "{bytes:?}");
         }
+
+        let chunk = |kind: &[u8; 4], data: &[u8]| {
+            let len = (data.len() as u32).to_be_bytes();
+            [len.as_slice(), kind, data, &[0; 4]].concat()
+        };
+        let still = [
+            header.clone(),
+            chunk(b"pHYs", &[0; 9]),
+            chunk(b"IDAT", b"acTL"),
+        ]
+        .concat();
+        assert!(Png::new(still).is_ok());
+        let animated = [header, chunk(b"pHYs", &[0; 9]), chunk(b"acTL", &[0; 8])].concat();
+        assert_eq!(
+            Png::new(animated),
+            Err("The image on the clipboard is an animated PNG, which cannot be sent".to_owned())
+        );
     }
 
     #[cfg(unix)]
@@ -176,8 +218,12 @@ mod tests {
             let output = Command::new("sh").args(["-c", script]).output();
             image_in(output.unwrap())
         };
+        let header = format!(
+            r"\211PNG\r\n\032\n\000\000\000\015IHDR{}",
+            r"\000".repeat(17)
+        );
         assert_eq!(
-            read(r"printf '\211PNG\r\n\032\nshot'"),
+            read(&format!("printf '{header}shot'")),
             Ok(Some(png("shot")))
         );
         assert_eq!(read("true"), Ok(None));
@@ -212,24 +258,6 @@ mod tests {
         std::fs::write(ws.path().join(".sakana"), "").unwrap();
         assert!(keep(&images, temp.path(), ws.path(), "s").is_err());
         assert_eq!(entries(temp.path()), 0);
-    }
-
-    #[test]
-    fn an_animated_png_is_not_kept() {
-        let temp = tempfile::tempdir().unwrap();
-        let ws = tempfile::tempdir().unwrap();
-        let mut animated = PNG_SIGNATURE.to_vec();
-        animated.resize(37, 0);
-        animated.extend_from_slice(b"acTL");
-        let animated = Png::new(animated).unwrap();
-
-        let refused = keep(&[png("a"), animated], temp.path(), ws.path(), "s").unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            "image 2 of 2 in the message is image/apng, not image/png"
-        );
-        assert_eq!(entries(temp.path()), 0);
-        assert!(!ws.path().join(".sakana").exists());
     }
 
     #[test]

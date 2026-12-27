@@ -323,11 +323,7 @@ impl App {
                 return;
             }
         }
-        // History holds text alone, so it gets the draft without its images.
-        // A prompt that reads as a command that way is left out: recalled, it
-        // would run as one.
-        let recall = self.composer.expanded().trim().to_string();
-        let recall = (is_cmd || slash::parse(&recall).is_none()).then_some(recall);
+        let recall = self.recall(is_cmd);
         let temp = std::env::temp_dir();
         let attachments = match clipboard_image::keep(&images, &temp, &self.cwd, &self.session_id) {
             Ok(kept) => kept,
@@ -343,6 +339,16 @@ impl App {
             self.remember(&recall);
         }
         self.send(text, attachments, is_cmd);
+    }
+
+    /// What history keeps of the draft being sent: its text without the
+    /// images, since history holds text alone.
+    ///
+    /// `None` for a prompt that reads as a command that way: recalled, it would
+    /// run as one.
+    fn recall(&self, is_cmd: bool) -> Option<String> {
+        let text = self.composer.expanded().trim().to_string();
+        (is_cmd || slash::parse(&text).is_none()).then_some(text)
     }
 
     /// Send a message with its kept files, optionally marked as a middleware
@@ -1158,7 +1164,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_built_in_command_keeps_a_draft_with_an_image() {
+    async fn a_command_that_takes_no_image_keeps_the_draft() {
         let (mut app, _ws) = mk_ws();
         app.set_ext_cmds(vec![sakanacode_core::middleware::ExtCmd {
             module_id: "@test/commands".to_string(),
