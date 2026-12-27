@@ -9,11 +9,11 @@ use std::collections::HashMap;
 use sakanacode_core::protocol::EventMsg;
 use sakanacode_core::session::client::Conversation;
 use serde_json::{json, Value};
-use tokio::io::{AsyncWriteExt, Stdout};
 
 use super::event_log::EventLog;
+use super::output::Output;
 use super::schema::{command_execution, oneline, turn_failed, web_search, ItemIds, Metrics};
-use super::{note, Options};
+use super::Options;
 use crate::pragma::without_pragmas;
 use crate::web_search::{describe, Search, Searches};
 
@@ -28,7 +28,7 @@ pub async fn drain_turn(
     convo: &mut Conversation,
     sub_id: &str,
     opts: &Options,
-    out: &mut Stdout,
+    out: &mut Output,
     log: &mut EventLog,
 ) -> (i32, String, Metrics) {
     let mut exit_code = 0;
@@ -53,7 +53,7 @@ pub async fn drain_turn(
     // The continuation the host announced, until it starts or is dropped.
     let mut awaiting_continuation: Option<String> = None;
 
-    while let Some(ev) = convo.next_event().await {
+    while let Some(ev) = out.next_event(convo.next_event()).await {
         log.append(&ev);
         // The host abandoned the continuation it announced: the run is over.
         if let EventMsg::AutoContinuationDropped {
@@ -189,9 +189,7 @@ pub async fn drain_turn(
         };
         if opts.json {
             if let Some(line) = &json_line {
-                let _ = out.write_all(line.to_string().as_bytes()).await;
-                let _ = out.write_all(b"\n").await;
-                let _ = out.flush().await;
+                out.write(format!("{line}\n").as_bytes()).await;
             }
         }
         match ev.msg {
@@ -211,8 +209,7 @@ pub async fn drain_turn(
                     text
                 });
                 if !opts.json && !settled.trim().is_empty() {
-                    let _ = out.write_all(settled.as_bytes()).await;
-                    finish_line(out).await;
+                    out.write(format!("{settled}\n").as_bytes()).await;
                 }
                 // `-o` saves what a script reads.
                 if stored {
@@ -220,19 +217,19 @@ pub async fn drain_turn(
                 }
             }
             EventMsg::ToolCallBegin { tool, args, .. } if !opts.json => {
-                note(&format!("  · {tool}({})", oneline(&args))).await;
+                out.note(&format!("  · {tool}({})", oneline(&args))).await;
             }
             EventMsg::ToolCallEnd {
                 exit_code: Some(code),
                 ..
             } if !opts.json => {
-                note(&format!("  · exit {code}")).await;
+                out.note(&format!("  · exit {code}")).await;
             }
             EventMsg::Compacted {
                 tokens_before,
                 tokens_after,
             } if !opts.json => {
-                note(&format!(
+                out.note(&format!(
                     "  · compacted {tokens_before} → {tokens_after} tokens"
                 ))
                 .await;
@@ -249,9 +246,10 @@ pub async fn drain_turn(
                 match max_attempts {
                     _ if opts.json => {}
                     Some(max_attempts) => {
-                        note(&format!("  · reconnecting {attempt}/{max_attempts}")).await
+                        out.note(&format!("  · reconnecting {attempt}/{max_attempts}"))
+                            .await
                     }
-                    None => note(&format!("  · reconnecting {attempt}")).await,
+                    None => out.note(&format!("  · reconnecting {attempt}")).await,
                 }
             }
             EventMsg::TokenUsage {
@@ -281,15 +279,8 @@ pub async fn drain_turn(
             EventMsg::TurnAborted => {
                 saw_terminal = true;
                 if !opts.json {
-                    // An interrupt is not a retry: whatever streamed before
-                    // Esc is the reply the user saw — keep it.
-                    let partial =
-                        without_pragmas(&with_breaks(std::mem::take(&mut step_buffer), &breaks));
-                    if !partial.trim().is_empty() {
-                        let _ = out.write_all(partial.as_bytes()).await;
-                        finish_line(out).await;
-                    }
-                    note("[interrupted]").await;
+                    let streamed = with_breaks(std::mem::take(&mut step_buffer), &breaks);
+                    note_interrupted(out, &streamed).await;
                 }
                 exit_code = 130;
                 break;
@@ -298,7 +289,7 @@ pub async fn drain_turn(
                 saw_terminal = true;
                 if !opts.json {
                     // The buffer belongs to the failed attempt; drop it.
-                    note(&format!("error: {message}")).await;
+                    out.note(&format!("error: {message}")).await;
                 }
                 exit_code = 1;
                 break;
@@ -307,16 +298,27 @@ pub async fn drain_turn(
         }
     }
 
-    // A stream that ends without OUR terminal event is a failure, never a
-    // success: exit 1 so a harness cannot score a dead run as complete.
-    if !saw_terminal {
+    if !saw_terminal && out.stopped() {
+        // A turn can ignore the interrupt, for example in a middleware hook
+        // that waits for the model, and nothing forces it to end before the
+        // shutdown after this drain. The cost is that it can still be running
+        // when the run reports it as interrupted.
+        if opts.json {
+            let line = turn_failed("interrupted");
+            out.write(format!("{line}\n").as_bytes()).await;
+        } else {
+            note_interrupted(out, &with_breaks(step_buffer, &breaks)).await;
+        }
+        exit_code = 130;
+    } else if !saw_terminal {
+        // A stream that ends without OUR terminal event is a failure, never a
+        // success: exit 1 so a harness cannot score a dead run as complete.
         if opts.json {
             let line = turn_failed("event stream ended without a terminal event");
-            let _ = out.write_all(line.to_string().as_bytes()).await;
-            let _ = out.write_all(b"\n").await;
-            let _ = out.flush().await;
+            out.write(format!("{line}\n").as_bytes()).await;
         } else {
-            note("error: event stream ended without a terminal event").await;
+            out.note("error: event stream ended without a terminal event")
+                .await;
         }
         exit_code = 1;
     }
@@ -324,15 +326,25 @@ pub async fn drain_turn(
     (exit_code, last_message, metrics)
 }
 
+/// Text mode's end of an interrupted turn: the reply that had streamed so far
+/// on stdout, then a note on stderr.
+async fn note_interrupted(out: &mut Output, streamed: &str) {
+    // An interrupt is not a retry: the text that had streamed is part of the
+    // reply, so keep it.
+    let partial = without_pragmas(streamed);
+    if !partial.trim().is_empty() {
+        out.write(format!("{partial}\n").as_bytes()).await;
+    }
+    out.note("[interrupted]").await;
+}
+
 /// Emit the run's one terminal: a JSON line under `--json`, else a stderr
 /// note. For the chain-settling paths, which end the run outside the match.
-async fn emit_terminal(out: &mut Stdout, opts: &Options, line: Value, note: &str) {
+async fn emit_terminal(out: &mut Output, opts: &Options, line: Value, note: &str) {
     if opts.json {
-        let _ = out.write_all(line.to_string().as_bytes()).await;
-        let _ = out.write_all(b"\n").await;
-        let _ = out.flush().await;
+        out.write(format!("{line}\n").as_bytes()).await;
     } else {
-        super::note(&format!("[{note}]")).await;
+        out.note(&format!("[{note}]")).await;
     }
 }
 
@@ -349,7 +361,7 @@ fn with_breaks(mut text: String, breaks: &[usize]) -> String {
 /// Report settled web searches: codex `web_search` items under `--json`,
 /// else notes on stderr.
 async fn report_searches(
-    out: &mut Stdout,
+    out: &mut Output,
     opts: &Options,
     items: &mut ItemIds,
     searches: Vec<Search>,
@@ -360,21 +372,13 @@ async fn report_searches(
                 "type": "item.completed",
                 "item": web_search(&items.next(), &search),
             });
-            let _ = out.write_all(line.to_string().as_bytes()).await;
-            let _ = out.write_all(b"\n").await;
-            let _ = out.flush().await;
+            out.write(format!("{line}\n").as_bytes()).await;
         } else {
             let query = describe(search.action.as_ref()).1;
             let failed = if search.failed { " failed" } else { "" };
-            note(&format!("  · web_search({query}){failed}")).await;
+            out.note(&format!("  · web_search({query}){failed}")).await;
         }
     }
-}
-
-/// Terminate the stdout payload with a trailing newline.
-async fn finish_line(out: &mut Stdout) {
-    let _ = out.write_all(b"\n").await;
-    let _ = out.flush().await;
 }
 
 #[cfg(test)]
