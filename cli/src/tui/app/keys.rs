@@ -337,12 +337,15 @@ impl App {
         self.composer.clear_submitted();
         // The session has the images now, so history names its files instead
         // of holding every image of the run in memory.
-        let files = attachments
+        // All of the files or none: one left out would pair the markers after
+        // it with the wrong images.
+        let files: Option<Vec<_>> = attachments
             .iter()
-            .filter_map(|kept| attachments::resolve(&self.cwd, &self.session_id, kept));
+            .map(|kept| attachments::resolve(&self.cwd, &self.session_id, kept))
+            .collect();
         self.remember(Entry {
             text: text.clone(),
-            images: markers.into_iter().zip(files).collect(),
+            images: markers.into_iter().zip(files.unwrap_or_default()).collect(),
         });
         self.send(text, attachments, is_cmd);
     }
@@ -1288,6 +1291,7 @@ mod tests {
         assert_eq!(app.composer.text, "[Image #1]one");
         app.on_term_event(k(KeyCode::Down));
         assert_eq!(app.composer.text, "[Image #1]two");
+        assert_eq!(image_chips(&mut app), ["[Image #1]"]);
         app.on_term_event(k(KeyCode::Down));
         assert_eq!(app.composer.text, "[Image #1]");
 
@@ -1373,6 +1377,20 @@ mod tests {
         app.on_term_event(ctrl('u'));
         app.on_term_event(k(KeyCode::Up));
         assert_eq!(app.composer.text, "[Image #1][Image #2]");
+        assert_eq!(image_chips(&mut app), [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_whose_file_is_no_image_any_more_comes_back_as_text() {
+        let (mut app, ws) = mk_ws();
+        paste_png(&mut app, "a");
+        send(&mut app, "");
+        let files = ws.path().join(".sakana/sessions/test-session-id.files");
+        let kept = std::fs::read_dir(&files).unwrap().next().unwrap().unwrap();
+        std::fs::write(kept.path(), "text").unwrap();
+
+        app.on_term_event(k(KeyCode::Up));
+        assert_eq!(app.composer.text, "[Image #1]");
         assert_eq!(image_chips(&mut app), [""; 0]);
     }
 
@@ -1462,6 +1480,21 @@ mod tests {
         edit_with(&mut app, "false");
         assert_eq!(app.composer.text, "see [Image #1]");
         assert_eq!(image_chips(&mut app), ["[Image #1]"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn undo_brings_back_the_images_an_edit_in_the_editor_lost() {
+        let (mut app, convo, ws) = mk_live_ws();
+        typ(&mut app, "see ");
+        paste_png(&mut app, "a");
+        edit_with(&mut app, "printf 'no image' >");
+        assert_eq!(image_chips(&mut app), [""; 0]);
+
+        app.on_term_event(ctrl('z'));
+        assert_eq!(app.composer.text, "see [Image #1]");
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(received(&convo, &ws, "see [Image #1]").await, sent(&["a"]));
     }
 
     #[tokio::test]

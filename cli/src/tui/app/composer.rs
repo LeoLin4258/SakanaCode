@@ -217,10 +217,11 @@ impl Composer {
         self.replace(entry.text, labels);
     }
 
-    /// Replace the whole buffer with what an editor made of
-    /// [`Composer::expanded`]. An image keeps its number where its marker is
-    /// still in the text, the first time if it is there twice, and is gone
-    /// where it is not.
+    /// Replace the whole buffer with what an editor made of the draft.
+    ///
+    /// The editor gets [`Composer::expanded`]. An image keeps its number where
+    /// its marker is still in the text, the first time if it is there twice,
+    /// and is gone where it is not.
     pub fn set_edited(&mut self, text: String) {
         let mut labels: Labels = self
             .labels
@@ -293,8 +294,9 @@ impl Composer {
         self.coalescing = false;
     }
 
-    /// Insert a marker that stands for `image`, as its own undo step. Its
-    /// number is one above the highest in the draft.
+    /// Insert a marker that stands for `image`, as its own undo step.
+    ///
+    /// Its number is one above the highest in the draft.
     pub fn paste_image(&mut self, image: Image) {
         self.coalescing = false;
         let taken = self

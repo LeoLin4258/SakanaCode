@@ -49,7 +49,8 @@ the prompt comes back as text and its `[Image #1]` attaches nothing.
 
 The external editor (`Ctrl+G`) shows the markers as text. An image stays with
 the draft as long as its marker is there unchanged. If the same marker is there
-twice, the first one counts.
+twice, the first one counts. After the editor, `Ctrl+Z` brings the draft back
+as it was, images included.
 
 A built-in slash command does not run while the draft holds an image.
 
