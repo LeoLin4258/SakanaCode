@@ -323,7 +323,6 @@ impl App {
                 return;
             }
         }
-        let (markers, images): (Vec<_>, Vec<_>) = images.into_iter().unzip();
         let temp = std::env::temp_dir();
         let attachments = match clipboard_image::keep(&images, &temp, &self.cwd, &self.session_id) {
             Ok(kept) => kept,
@@ -337,15 +336,15 @@ impl App {
         self.composer.clear_submitted();
         // The session has the images now, so history names its files instead
         // of holding every image of the run in memory.
-        // All of the files or none: one left out would pair the markers after
-        // it with the wrong images.
+        // All of the files or none: one left out would give the images after
+        // it the wrong numbers.
         let files: Option<Vec<_>> = attachments
             .iter()
             .map(|kept| attachments::resolve(&self.cwd, &self.session_id, kept))
             .collect();
         self.remember(Entry {
             text: text.clone(),
-            images: markers.into_iter().zip(files.unwrap_or_default()).collect(),
+            images: files.unwrap_or_default(),
         });
         self.send(text, attachments, is_cmd);
     }
@@ -475,7 +474,7 @@ impl App {
         if !entry
             .images
             .iter()
-            .all(|(_, file)| clipboard_image::is_kept(file))
+            .all(|file| clipboard_image::is_kept(file))
         {
             entry.images.clear();
         }
@@ -1046,25 +1045,76 @@ mod tests {
         );
     }
 
+    /// The number names the image, wherever its marker stands.
     #[tokio::test]
-    async fn images_are_sent_in_the_order_of_the_text() {
+    async fn markers_out_of_order_are_sent_as_shown() {
         let (mut app, convo, ws) = mk_live_ws();
-        paste_png(&mut app, "after");
+        paste_png(&mut app, "first");
         app.on_term_event(k(KeyCode::Home));
-        paste_png(&mut app, "before");
-        typ(&mut app, " then ");
-        assert_eq!(app.composer.text, "[Image #2] then [Image #1]");
+        paste_png(&mut app, "second");
+        typ(&mut app, " vs ");
+        let text = "[Image #2] vs [Image #1]";
+        assert_eq!(app.composer.text, text);
 
         app.on_term_event(k(KeyCode::Enter));
-        let sent = "[Image #1] then [Image #2]";
-        assert!(matches!(app.transcript.blocks(), [.., Block::User(t)] if t == sent));
+        assert!(matches!(app.transcript.blocks(), [.., Block::User(t)] if t == text));
         assert_eq!(
-            received(&convo, &ws, sent).await,
-            [
-                ("image-1.png".to_owned(), png("before")),
-                ("image-2.png".to_owned(), png("after")),
-            ]
+            received(&convo, &ws, text).await,
+            sent(&["first", "second"])
         );
+    }
+
+    /// The images are numbered from 1 when they are sent. A copy typed by hand
+    /// follows the marker it copies, and a number that names no image stays.
+    #[tokio::test]
+    async fn a_typed_copy_of_a_marker_follows_it_when_a_gap_closes() {
+        let (mut app, convo, ws) = mk_live_ws();
+        paste_png(&mut app, "a");
+        paste_png(&mut app, "b");
+        app.on_term_event(k(KeyCode::Home));
+        app.on_term_event(k(KeyCode::Delete));
+        app.on_term_event(k(KeyCode::End));
+        typ(&mut app, " is the one, crop [Image #2], not [Image #9]");
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(
+            received(
+                &convo,
+                &ws,
+                "[Image #1] is the one, crop [Image #1], not [Image #9]"
+            )
+            .await,
+            sent(&["b"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_gap_closes_across_numbers_of_two_digits() {
+        // (the images deleted from the front, the text sent)
+        for (gone, text) in [
+            (
+                8,
+                "[Image #1][Image #2][Image #3]: [Image #3] over [Image #2]",
+            ),
+            (
+                1,
+                "[Image #1][Image #2][Image #3][Image #4][Image #5][Image #6][Image #7]\
+                 [Image #8][Image #9][Image #10]: [Image #10] over [Image #9]",
+            ),
+        ] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let tags = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"];
+            for tag in tags {
+                paste_png(&mut app, tag);
+            }
+            app.on_term_event(k(KeyCode::Home));
+            for _ in 0..gone {
+                app.on_term_event(k(KeyCode::Delete));
+            }
+            app.on_term_event(k(KeyCode::End));
+            typ(&mut app, ": [Image #11] over [Image #10]");
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo, &ws, text).await, sent(&tags[gone..]));
+        }
     }
 
     #[tokio::test]
@@ -1197,8 +1247,8 @@ mod tests {
         assert_eq!(kept_files(&ws), 1);
     }
 
-    /// Both ways back to a sent prompt bring its images along. The words of a
-    /// marker typed by hand in front of the real one stay words.
+    /// Both ways back to a sent prompt bring its images along, and sending it
+    /// again makes the same request.
     #[tokio::test]
     async fn a_recalled_prompt_sends_its_images_again() {
         for keys in [
@@ -1206,17 +1256,20 @@ mod tests {
             vec![ctrl('r'), k(KeyCode::Char('v')), k(KeyCode::Enter)],
         ] {
             let (mut app, convo, ws) = mk_live_ws();
-            typ(&mut app, "  [Image #1] is typed: ");
-            paste_png(&mut app, "after");
+            paste_png(&mut app, "gone");
+            paste_png(&mut app, "a");
             app.on_term_event(k(KeyCode::Left));
-            paste_png(&mut app, "before");
+            app.on_term_event(k(KeyCode::Backspace));
+            typ(&mut app, "  like [Image #2]: ");
+            paste_png(&mut app, "b");
             typ(&mut app, " vs ");
-            let text = "[Image #1] is typed: [Image #1] vs [Image #2]";
-            app.on_term_event(k(KeyCode::Enter));
             assert_eq!(
-                received(&convo, &ws, text).await,
-                sent(&["before", "after"])
+                app.composer.text,
+                "  like [Image #2]: [Image #3] vs [Image #2]"
             );
+            let text = "like [Image #1]: [Image #2] vs [Image #1]";
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo, &ws, text).await, sent(&["a", "b"]));
             assert_eq!(recorded(&app), [text]);
             stop(&mut app);
 
@@ -1226,10 +1279,7 @@ mod tests {
             assert_eq!(app.composer.text, text);
             assert_eq!(image_chips(&mut app), ["[Image #1]", "[Image #2]"]);
             app.on_term_event(k(KeyCode::Enter));
-            assert_eq!(
-                received_nth(&convo, &ws, 1, text).await,
-                sent(&["before", "after"])
-            );
+            assert_eq!(received_nth(&convo, &ws, 1, text).await, sent(&["a", "b"]));
         }
     }
 
@@ -1413,32 +1463,46 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_image_survives_the_editor_as_long_as_its_marker_does() {
-        // (what the editor writes, the chips, the images sent)
+        // (what the editor writes, the chips, the text and the images sent)
         type Case = (
             &'static str,
             &'static [&'static str],
+            &'static str,
             &'static [&'static str],
         );
-        let cases: [Case; 5] = [
+        let cases: [Case; 6] = [
             // Moved apart, with the number kept.
             (
                 "[Image #3] over [Image #1] and [Image #2]",
                 &["[Image #3]", "[Image #1]", "[Image #2]"],
-                &["c", "a", "b"],
+                "[Image #3] over [Image #1] and [Image #2]",
+                &["a", "b", "c"],
             ),
             // One deleted, one changed.
-            ("only [Image #2] [Image 1]", &["[Image #2]"], &["b"]),
-            // Twice: the first is the live one.
+            (
+                "only [Image #2] [Image 1]",
+                &["[Image #2]"],
+                "only [Image #1] [Image 1]",
+                &["b"],
+            ),
+            // Twice: the first is the chip, and both name the image.
+            (
+                "Unlike [Image #2], [Image #1] is broken. Make it look like [Image #2]",
+                &["[Image #2]", "[Image #1]"],
+                "Unlike [Image #2], [Image #1] is broken. Make it look like [Image #2]",
+                &["a", "b"],
+            ),
             (
                 "[Image #3] [Image #1] [Image #3]",
                 &["[Image #3]", "[Image #1]"],
-                &["c", "a"],
+                "[Image #2] [Image #1] [Image #2]",
+                &["a", "c"],
             ),
             // A number the draft does not have.
-            ("[Image #4] [Image #10]", &[], &[]),
-            ("no image", &[], &[]),
+            ("[Image #4] [Image #10]", &[], "[Image #4] [Image #10]", &[]),
+            ("no image", &[], "no image", &[]),
         ];
-        for (edited, chips, tags) in cases {
+        for (edited, chips, text, tags) in cases {
             let (mut app, convo, ws) = mk_live_ws();
             for tag in ["a", "b", "c"] {
                 paste_png(&mut app, tag);
@@ -1448,8 +1512,30 @@ mod tests {
             assert_eq!(image_chips(&mut app), chips, "{edited}");
 
             app.on_term_event(k(KeyCode::Enter));
-            let text = recorded(&app)[0].to_string();
-            assert_eq!(received(&convo, &ws, &text).await, sent(tags), "{edited}");
+            assert_eq!(received(&convo, &ws, text).await, sent(tags), "{edited}");
+        }
+    }
+
+    /// Also when a pasted block, which the editor gets as text, holds the words
+    /// of a marker.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_editor_that_changes_nothing_changes_no_request() {
+        for editor in [None, Some("true")] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let block = format!("{}see [Image #2]\n", "line\n".repeat(12));
+            app.on_term_event(CtEvent::Paste(block.clone()));
+            paste_png(&mut app, "a");
+            paste_png(&mut app, "b");
+            if let Some(editor) = editor {
+                edit_with(&mut app, editor);
+            }
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(
+                received(&convo, &ws, &format!("{block}[Image #1][Image #2]")).await,
+                sent(&["a", "b"]),
+                "{editor:?}"
+            );
         }
     }
 

@@ -27,9 +27,9 @@ const TRIM_AT: usize = MAX_ENTRIES * 5;
 pub struct Entry {
     /// The text as it was sent.
     pub text: String,
-    /// The images sent with it, in the order of the text: the byte in `text`
-    /// where each one's marker starts, and the file that holds it.
-    pub images: Vec<(usize, PathBuf)>,
+    /// The files of the images sent with it: the k-th holds the image that
+    /// `[Image #k]` names in `text`.
+    pub images: Vec<PathBuf>,
 }
 
 impl From<&str> for Entry {
@@ -288,7 +288,7 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let mut h = History::load(ws.path());
         let with = |file: &str| Entry {
-            images: vec![(0, file.into())],
+            images: vec![file.into()],
             ..Entry::from("[Image #1]")
         };
         h.remember(with("a.png"));

@@ -9,6 +9,7 @@
 //! stopping Ctrl+W at every `/` or `-` would make it useless for the thing
 //! people reach for it to do.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -37,11 +38,11 @@ enum Pasted {
 /// A draft as it is sent.
 #[derive(Clone, Debug)]
 pub struct Message {
-    /// The trimmed text, with the image markers numbered from 1 in its order.
+    /// The trimmed text, with the images numbered from 1 without a gap.
     pub text: String,
-    /// The images the markers name, in that order, each with the byte in
-    /// `text` where its marker starts.
-    pub images: Vec<(usize, Image)>,
+    /// The images in the order of their numbers: the k-th is the one
+    /// `[Image #k]` names in `text`.
+    pub images: Vec<Image>,
 }
 
 /// Paste labels in a text as `(start, index into pastes)`, in text order.
@@ -210,23 +211,28 @@ impl Composer {
 
     /// Replace the whole buffer with a past prompt, its images marked again.
     pub fn recall(&mut self, entry: Entry) {
-        let mut labels = Labels::new();
-        for (i, (at, file)) in entry.images.into_iter().enumerate() {
-            labels.push((at, self.keep_image(i + 1, Image::Kept(file))));
-        }
-        self.replace(entry.text, labels);
+        let pastes: Vec<usize> = (1..)
+            .zip(entry.images)
+            .map(|(n, file)| self.keep_image(n, Image::Kept(file)))
+            .collect();
+        self.replace_marked(entry.text, pastes);
     }
 
     /// Replace the whole buffer with what an editor made of the draft.
     ///
-    /// The editor gets [`Composer::expanded`]. An image keeps its number where
-    /// its marker is still in the text, the first time if it is there twice,
-    /// and is gone where it is not.
+    /// The editor gets [`Composer::expanded`]. An image keeps its number while
+    /// its marker is still in the text, and is gone when it is not.
     pub fn set_edited(&mut self, text: String) {
-        let mut labels: Labels = self
-            .labels
-            .iter()
-            .filter_map(|&(_, paste)| match &self.pastes[paste] {
+        let pastes = self.labels.iter().map(|&(_, paste)| paste).collect();
+        self.replace_marked(text, pastes);
+    }
+
+    /// Replace the whole buffer, with each image of `pastes` live where its
+    /// marker first stands in `text`, and left out when it stands nowhere.
+    fn replace_marked(&mut self, text: String, pastes: Vec<usize>) {
+        let mut labels: Labels = pastes
+            .into_iter()
+            .filter_map(|paste| match &self.pastes[paste] {
                 (marker, Pasted::Image(..)) => Some((text.find(marker)?, paste)),
                 (_, Pasted::Text(_)) => None,
             })
@@ -299,15 +305,8 @@ impl Composer {
     /// Its number is one above the highest in the draft.
     pub fn paste_image(&mut self, image: Image) {
         self.coalescing = false;
-        let taken = self
-            .labels
-            .iter()
-            .filter_map(|&(_, paste)| match self.pastes[paste].1 {
-                Pasted::Image(n, _) => Some(n),
-                Pasted::Text(_) => None,
-            });
-        let n = taken.max().unwrap_or(0) + 1;
-        let paste = self.keep_image(n, image);
+        let highest = self.images().last_key_value().map_or(0, |(&n, _)| n);
+        let paste = self.keep_image(highest + 1, image);
         self.insert_label(paste);
         self.coalescing = false;
     }
@@ -327,48 +326,49 @@ impl Composer {
         self.labels.sort_unstable();
     }
 
+    /// The images marked in the draft, by number.
+    fn images(&self) -> BTreeMap<usize, &Image> {
+        self.labels
+            .iter()
+            .filter_map(|&(_, paste)| match &self.pastes[paste].1 {
+                Pasted::Image(n, image) => Some((*n, image)),
+                Pasted::Text(_) => None,
+            })
+            .collect()
+    }
+
     /// The draft as an editor gets it: every text paste in place of its
     /// label, and the image markers as they read.
     pub fn expanded(&self) -> String {
-        self.fill_labels(|_, n, _| n)
-    }
-
-    /// The draft as it is sent.
-    pub fn message(&self) -> Message {
-        let mut images = Vec::new();
-        let text = self.fill_labels(|at, _, image| {
-            images.push((at, image.clone()));
-            images.len()
-        });
-        let lead = text.len() - text.trim_start().len();
-        for (at, _) in &mut images {
-            *at -= lead;
-        }
-        Message {
-            text: text.trim().to_string(),
-            images,
-        }
-    }
-
-    /// The text with every text paste in place of its label. An image's
-    /// marker gets the number `number` returns, given the byte the marker
-    /// starts at in the result, its number in the draft, and the image.
-    fn fill_labels(&self, mut number: impl FnMut(usize, usize, &Image) -> usize) -> String {
         let mut out = String::new();
         let mut at = 0;
         for (range, &(_, paste)) in self.label_ranges().into_iter().zip(&self.labels) {
-            out.push_str(&self.text[at..range.start]);
-            match &self.pastes[paste].1 {
-                Pasted::Text(text) => out.push_str(text),
-                Pasted::Image(n, image) => {
-                    let n = number(out.len(), *n, image);
-                    out.push_str(&image_marker(n));
-                }
+            if let Pasted::Text(text) = &self.pastes[paste].1 {
+                out.push_str(&self.text[at..range.start]);
+                out.push_str(text);
+                at = range.end;
             }
-            at = range.end;
         }
         out.push_str(&self.text[at..]);
         out
+    }
+
+    /// The draft as it is sent.
+    ///
+    /// The images are numbered from 1 in the order of their numbers in the
+    /// draft, and every copy of a marker gets the new number of its image.
+    pub fn message(&self) -> Message {
+        let live = self.images();
+        let mut text = self.expanded().trim().to_string();
+        // A new number is never above the old one, so in ascending order no
+        // marker is renumbered twice.
+        for (new, &old) in (1..).zip(live.keys()) {
+            text = text.replace(&image_marker(old), &image_marker(new));
+        }
+        Message {
+            text,
+            images: live.into_values().cloned().collect(),
+        }
     }
 
     /// Where the paste labels sit in the text, in order.
@@ -691,12 +691,6 @@ mod tests {
         Image::Pasted(png(tag))
     }
 
-    /// The images sending the draft sends.
-    fn sent_images(c: &Composer) -> Vec<Image> {
-        let (_, images): (Vec<usize>, _) = c.message().images.into_iter().unzip();
-        images
-    }
-
     /// A composer holding `text` with the cursor at `|`.
     fn at(text: &str) -> Composer {
         let cursor = text.find('|').expect("mark the cursor with |");
@@ -876,14 +870,14 @@ mod tests {
         c.backspace();
         c.paste_image(image("b"));
         assert_eq!(c.text, "[Image #1]");
-        assert_eq!(sent_images(&c), [image("b")]);
+        assert_eq!(c.message().images, [image("b")]);
         c.home();
         c.paste_image(image("c"));
         c.delete_forward();
         c.paste_image(image("d"));
         assert_eq!(c.text, "[Image #2][Image #3]");
         assert!(c.undo() && c.undo() && c.undo() && c.undo() && c.undo());
-        assert_eq!(sent_images(&c), [image("a")]);
+        assert_eq!(c.message().images, [image("a")]);
     }
 
     #[test]
@@ -963,14 +957,14 @@ mod tests {
         assert_eq!(shown(&c), format!("{images}|"));
         assert!(c.undo());
         assert_eq!(shown(&c), "see [Pasted text #1 +12 lines] [Image #1]|");
-        assert_eq!(sent_images(&c), [image("a")]);
+        assert_eq!(c.message().images, [image("a")]);
         assert!(c.undo());
         assert_eq!(shown(&c), "see [Pasted text #1 +12 lines] |");
-        assert_eq!(sent_images(&c), []);
+        assert_eq!(c.message().images, []);
     }
 
     #[test]
-    fn a_message_holds_the_images_still_marked_in_text_order() {
+    fn a_message_holds_the_images_still_marked_in_number_order() {
         let mut c = at("|");
         c.paste_image(image("a"));
         c.insert(" ");
@@ -979,23 +973,40 @@ mod tests {
         c.paste_image(image("c"));
         c.insert(" vs [Image #9] ");
         assert_eq!(c.text, "[Image #3] vs [Image #9] [Image #1] [Image #2]");
-        assert_eq!(
-            c.message().text,
-            "[Image #1] vs [Image #9] [Image #2] [Image #3]"
-        );
-        assert_eq!(sent_images(&c), [image("c"), image("a"), image("b")]);
+        assert_eq!(c.message().text, c.text);
+        assert_eq!(c.message().images, [image("a"), image("b"), image("c")]);
         assert_eq!(c.expanded(), c.text);
 
         c.delete_forward();
         assert_eq!(shown(&c), "[Image #3] vs [Image #9] | [Image #2]");
-        assert_eq!(sent_images(&c), [image("c"), image("b")]);
+        assert_eq!(c.message().text, "[Image #2] vs [Image #9]  [Image #1]");
+        assert_eq!(c.message().images, [image("b"), image("c")]);
         assert!(c.undo());
-        assert_eq!(sent_images(&c).len(), 3);
+        assert_eq!(c.message().images.len(), 3);
 
         c.set(c.expanded());
-        assert_eq!(sent_images(&c), []);
+        assert_eq!(c.message().images, []);
         assert!(c.undo());
-        assert_eq!(sent_images(&c).len(), 3);
+        assert_eq!(c.message().images.len(), 3);
+    }
+
+    /// A copy names the image wherever it stands. Words that only resemble its
+    /// marker stay as they are.
+    #[test]
+    fn a_copy_in_a_text_paste_is_renumbered_with_its_marker() {
+        let mut c = at("|");
+        c.paste_image(image("a"));
+        c.paste_image(image("b"));
+        c.home();
+        c.delete_forward();
+        let lines = "line\n".repeat(PASTE_BLOCK_LINES);
+        c.paste(&format!("{lines}like [Image #2], not [Image #02]\n"));
+        assert_eq!(c.text, "[Pasted text #1 +11 lines][Image #2]");
+        assert_eq!(
+            c.message().text,
+            format!("{lines}like [Image #1], not [Image #02]\n[Image #1]")
+        );
+        assert_eq!(c.message().images, [image("b")]);
     }
 
     #[test]
