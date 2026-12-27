@@ -14,7 +14,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::clipboard_image::Png;
+use crate::tui::clipboard_image::Png;
 
 /// Undo steps kept. A run of typing collapses into one, so this is deeper
 /// than it looks; the cap is only here to bound a long-lived buffer.

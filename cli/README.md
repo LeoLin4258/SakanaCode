@@ -40,6 +40,10 @@ at most 20 MiB. The composer shows it as `[Image #1]`. Delete the marker to
 leave the image out. This works on macOS only for now. A pasted or dropped path
 stays text.
 
+Prompt history and the external editor (`Ctrl+G`) hold text, so they get the
+draft without its images. After the editor, `Ctrl+Z` brings the draft back with
+them. A built-in slash command does not run while the draft holds an image.
+
 ### Slash commands
 
 Type `/` in the composer to open the command palette (`Up`/`Down` to select,

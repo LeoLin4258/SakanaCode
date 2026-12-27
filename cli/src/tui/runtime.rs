@@ -249,6 +249,7 @@ impl Runtime {
             Request::Resume => self.resume().await?,
             Request::Fork => self.fork().await?,
             Request::Edit(seed) => self.edit(&seed)?,
+            Request::PasteImage => self.app.paste_image(super::clipboard_image::read()),
             // A second `/usage` while one is in flight is answered by the first.
             Request::Usage => {
                 if self.quota_rx.is_none() {

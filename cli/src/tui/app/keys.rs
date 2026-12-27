@@ -9,12 +9,12 @@ use sakanacode_core::protocol::Attachment;
 use sakanacode_core::session::client::UserInputOptions;
 use sakanacode_core::transcript::new_session_id;
 
-use super::clipboard_image::{self, Png};
 use super::composer::Edit;
 use super::modal::Panel;
 use super::op::{Operation, TurnState};
 use super::slash;
-use super::{App, Block};
+use super::{App, Block, Request};
+use crate::tui::clipboard_image::{self, Png};
 
 impl Edit {
     /// The editing keymap: every chord that edits the composer, and nothing
@@ -169,8 +169,10 @@ impl App {
             KeyCode::Char('r') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.open_history_search()
             }
+            // Asked of the runtime, which answers with `paste_image`: no key
+            // press reads the clipboard here.
             KeyCode::Char('v') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                self.paste_clipboard_image()
+                self.request = Some(Request::PasteImage)
             }
             // While the slash palette is open, the arrow keys and Tab/Enter drive
             // the selection instead of the composer or a turn — unless a
@@ -278,26 +280,19 @@ impl App {
         }
     }
 
-    /// Ctrl+V: attach the image on the system clipboard.
-    fn paste_clipboard_image(&mut self) {
-        self.paste_image_with(clipboard_image::read);
-    }
-
-    /// Put the image `read` finds into the draft as a marker, or say why there
-    /// is none.
-    pub(super) fn paste_image_with(&mut self, read: impl FnOnce() -> Result<Option<Png>, String>) {
-        match read() {
+    /// Take what a read of the clipboard found (Ctrl+V): an image goes into
+    /// the draft as a marker, and anything else is noted.
+    pub fn paste_image(&mut self, read: Result<Option<Png>, String>) {
+        match read {
             Ok(Some(image)) => {
                 self.composer.paste_image(image);
                 self.palette_selected = 0;
             }
-            // The words line shows the turn while one runs, and the note
-            // would only come up once it ends.
-            Ok(None) if self.is_busy() => self.note("· No image on the clipboard".to_owned()),
-            Ok(None) => self.transient_note = Some("No image on the clipboard"),
-            Err(err) => self.note(format!(
-                "· The image on the clipboard could not be read: {err}"
-            )),
+            // A line of the transcript, not the words line: that one shows a
+            // note only at rest, and the draft takes an image during a turn
+            // too.
+            Ok(None) => self.note("· No image on the clipboard".to_owned()),
+            Err(reason) => self.note(format!("· {reason}")),
         }
     }
 
@@ -317,7 +312,9 @@ impl App {
                 // A built-in takes text and clears the draft, and `Up` brings
                 // back text alone: the image would be gone for good.
                 if !images.is_empty() {
-                    self.note(format!("· /{name} takes no image. The draft is kept."));
+                    self.note(format!(
+                        "· /{name} is no command that takes an image, so it was not run. The draft is kept."
+                    ));
                     return;
                 }
                 // Recorded like any other line: a shell's history keeps its
@@ -987,7 +984,7 @@ mod tests {
         assert!(app.composer.is_empty());
         assert_eq!(
             received(&convo, &ws, "what is [Image #1]").await,
-            [("clipboard-1.png".to_owned(), png("shot"))]
+            [("image-1.png".to_owned(), png("shot"))]
         );
     }
 
@@ -1006,8 +1003,8 @@ mod tests {
         assert_eq!(
             received(&convo, &ws, sent).await,
             [
-                ("clipboard-1.png".to_owned(), png("before")),
-                ("clipboard-2.png".to_owned(), png("after")),
+                ("image-1.png".to_owned(), png("before")),
+                ("image-2.png".to_owned(), png("after")),
             ]
         );
     }
@@ -1022,7 +1019,7 @@ mod tests {
         assert_eq!(app.steering[0].1, "[Image #1]");
         assert_eq!(
             received(&convo, &ws, "[Image #1]").await,
-            [("clipboard-1.png".to_owned(), png("a"))]
+            [("image-1.png".to_owned(), png("a"))]
         );
     }
 
@@ -1041,7 +1038,7 @@ mod tests {
         assert!(matches!(app.transcript.blocks(), [.., Block::User(t)] if t == sent));
         assert_eq!(
             received(&convo, &ws, sent).await,
-            [("clipboard-1.png".to_owned(), png("a"))]
+            [("image-1.png".to_owned(), png("a"))]
         );
     }
 
@@ -1061,31 +1058,58 @@ mod tests {
     async fn a_clipboard_without_an_image_leaves_the_draft() {
         let mut app = mk();
         typ(&mut app, "look");
-        app.paste_image_with(|| Ok(None));
-        assert!(words_row(&mut app).ends_with("No image on the clipboard "));
-        assert!(matches!(app.transcript.blocks(), [Block::Banner]));
-
-        app.on_term_event(k(KeyCode::Char('!')));
-        assert_eq!(words_row(&mut app).trim(), "");
-        app.paste_image_with(|| Err("osascript: no".to_owned()));
+        ctrl_v(&mut app, Ok(None));
+        let failed = "Could not read the clipboard: osascript: no";
+        ctrl_v(&mut app, Err(failed.to_owned()));
         assert!(matches!(
             app.transcript.blocks(),
-            [Block::Banner, Block::Raw(t)]
-                if t == "· The image on the clipboard could not be read: osascript: no"
+            [Block::Banner, Block::Raw(none), Block::Raw(why)]
+                if none == "· No image on the clipboard" && *why == format!("· {failed}")
         ));
-        assert_eq!(app.composer.text, "look!");
+        assert_eq!(app.composer.text, "look");
     }
 
     #[tokio::test]
     async fn an_empty_clipboard_is_reported_while_a_turn_runs() {
         let mut app = mk();
         app.op = Operation::Turn(TurnState::new("t".into()));
-        app.paste_image_with(|| Ok(None));
-        assert_eq!(app.transient_note, None);
+        ctrl_v(&mut app, Ok(None));
         assert!(matches!(
             app.transcript.blocks(),
             [Block::Banner, Block::Raw(t)] if t == "· No image on the clipboard"
         ));
+    }
+
+    /// The panels that own the keyboard keep it: Ctrl+V reads nothing there.
+    /// Nor does Ctrl+Alt+V, which is how Windows reports AltGr+V.
+    #[tokio::test]
+    async fn ctrl_v_reads_the_clipboard_in_the_composer_only() {
+        let mut app = mk();
+        app.on_term_event(kmod(
+            KeyCode::Char('v'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ));
+        assert_eq!(app.take_request(), None);
+
+        app.on_term_event(ctrl('r'));
+        assert!(app.history_search.is_some());
+        app.on_term_event(ctrl('v'));
+        app.on_term_event(k(KeyCode::Esc));
+
+        app.on_term_event(ctrl('o'));
+        assert!(app.tool_view_open());
+        app.on_term_event(ctrl('v'));
+        app.on_term_event(k(KeyCode::Esc));
+
+        typ(&mut app, "/help");
+        app.on_term_event(k(KeyCode::Enter));
+        assert!(app.modal.is_some());
+        app.on_term_event(ctrl('v'));
+        app.on_term_event(k(KeyCode::Esc));
+        assert_eq!(app.take_request(), None);
+
+        app.on_term_event(ctrl('v'));
+        assert_eq!(app.take_request(), Some(Request::PasteImage));
     }
 
     #[tokio::test]
@@ -1156,7 +1180,7 @@ mod tests {
             assert_eq!(app.composer.message().1, [png("a")]);
             assert!(matches!(
                 app.transcript.blocks(),
-                [.., Block::Raw(t)] if *t == format!("· /{name} takes no image. The draft is kept.")
+                [.., Block::Raw(t)] if *t == format!("· /{name} is no command that takes an image, so it was not run. The draft is kept.")
             ));
             assert_eq!(app.take_request(), None);
             assert!(!app.is_busy() && app.history.entries().is_empty());
@@ -1174,7 +1198,7 @@ mod tests {
         app.on_term_event(k(KeyCode::Enter));
         assert_eq!(
             received(&convo, &ws, "[Image #1] /exit").await,
-            [("clipboard-1.png".to_owned(), png("a"))]
+            [("image-1.png".to_owned(), png("a"))]
         );
         assert!(!app.should_quit);
         assert!(app.history.entries().is_empty());

@@ -17,19 +17,7 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 // JavaScript for `osascript`: write the clipboard's image to stdout as a PNG,
 // or nothing when it holds none. A file copied in Finder carries its icon as
 // picture data, and the icon is not the image, so a file counts as none.
-const SCRIPT: &str = r#"ObjC.import('AppKit');
-function run() {
-  var pb = $.NSPasteboard.generalPasteboard;
-  var types = pb.types;
-  if (types.isNil() || types.containsObject('public.file-url')) return;
-  var png = pb.dataForType('public.png');
-  if (png.isNil()) {
-    var tiff = pb.dataForType('public.tiff');
-    if (tiff.isNil()) return;
-    png = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
-  }
-  if (!png.isNil()) $.NSFileHandle.fileHandleWithStandardOutput.writeData(png);
-}"#;
+const SCRIPT: &str = include_str!("clipboard_image.js");
 
 /// One PNG image, held in memory. A clone shares the bytes.
 #[derive(Clone, PartialEq)]
@@ -41,14 +29,14 @@ impl Png {
     /// # Errors
     ///
     /// When they do not start as a PNG does, or are over [`MAX_IMAGE_BYTES`].
-    /// The reason is for a person to read.
+    /// The error is a notice for the user.
     pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
         if !bytes.starts_with(PNG_SIGNATURE) {
-            return Err("it is not a PNG image".to_owned());
+            return Err("The clipboard did not give a PNG image".to_owned());
         }
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(format!(
-                "it is larger than {} MiB",
+                "The image on the clipboard is larger than {} MiB",
                 MAX_IMAGE_BYTES / (1024 * 1024)
             ));
         }
@@ -64,15 +52,15 @@ impl fmt::Debug for Png {
 }
 
 /// The image on the system clipboard, or `None` when it holds none. The error
-/// is for a person to read.
+/// is a notice for the user.
 pub(super) fn read() -> Result<Option<Png>, String> {
     if !cfg!(target_os = "macos") {
-        return Err("pasting an image works on macOS only for now".to_owned());
+        return Err("Pasting an image works on macOS only for now".to_owned());
     }
     Command::new("osascript")
         .args(["-l", "JavaScript", "-e", SCRIPT])
         .output()
-        .map_err(|e| format!("osascript: {e}"))
+        .map_err(|e| format!("Could not read the clipboard: osascript: {e}"))
         .and_then(image_in)
 }
 
@@ -81,8 +69,11 @@ fn image_in(output: Output) -> Result<Option<Png>, String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(match stderr.trim() {
-            "" => format!("osascript exited with {}", output.status),
-            reason => format!("osascript: {reason}"),
+            "" => format!(
+                "Could not read the clipboard: osascript exited with {}",
+                output.status
+            ),
+            reason => format!("Could not read the clipboard: osascript: {reason}"),
         });
     }
     if output.stdout.is_empty() {
@@ -91,7 +82,7 @@ fn image_in(output: Output) -> Result<Option<Png>, String> {
     Png::new(output.stdout).map(Some)
 }
 
-/// Keep `images` with the session, named `clipboard-1.png`, `clipboard-2.png`
+/// Keep `images` with the session, named `image-1.png`, `image-2.png`
 /// and so on in their order. What it writes to the folder `temp` on the way
 /// is gone when it returns.
 pub(super) fn keep(
@@ -107,14 +98,14 @@ pub(super) fn keep(
     let dir = PrivateDir::create_new(temp.join(format!("sakana-clipboard-{}", new_session_id())))?;
     let mut files = Vec::new();
     for (i, image) in images.iter().enumerate() {
-        let path = dir.0.join(format!("clipboard-{}.png", i + 1));
+        let path = dir.0.join(format!("image-{}.png", i + 1));
         std::fs::write(&path, &image.0).with_context(|| format!("write {}", path.display()))?;
         let file = attachments::inspect(&path)?;
         // `core` types a file by its content, and an animated PNG is another
         // type to it, one it does not take from a tool either
         // (`tools::media::validate`). Once sent, a session keeps its images.
-        // Counted along the message: the draft numbers its markers in the
-        // order they were pasted, which the name of the file does not follow.
+        // Counted along the message, as the sent text numbers its markers.
+        // The draft numbers them in the order they were pasted.
         anyhow::ensure!(
             file.mime == "image/png",
             "image {} of {} in the message is {}, not image/png",
@@ -128,22 +119,27 @@ pub(super) fn keep(
 }
 
 /// A folder only this user can open, removed with its content on drop.
+#[derive(Debug)]
 struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     /// Create the folder at `path`, where nothing may exist yet.
     fn create_new(path: PathBuf) -> Result<Self> {
-        let mut builder = std::fs::DirBuilder::new();
-        // A recursive one would take a folder that is already there, and
-        // whoever made that one may be able to read it.
-        builder.recursive(false);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .create(&path)
-            .with_context(|| format!("create {}", path.display()))?;
+        create_private_dir(&path).with_context(|| format!("create {}", path.display()))?;
         Ok(Self(path))
     }
+}
+
+#[cfg(unix)]
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    // The temporary folder is already the user's own there.
+    std::fs::create_dir(path)
 }
 
 impl Drop for PrivateDir {
@@ -156,7 +152,7 @@ impl Drop for PrivateDir {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::png;
+    use super::super::app::test_support::png;
     use super::*;
 
     #[test]
@@ -188,11 +184,11 @@ mod tests {
         assert!(read("echo text").is_err());
         assert_eq!(
             read("echo ' no display ' >&2; exit 1"),
-            Err("osascript: no display".to_owned())
+            Err("Could not read the clipboard: osascript: no display".to_owned())
         );
         let silent = read("exit 3").unwrap_err();
         assert!(
-            silent.starts_with("osascript") && silent.contains('3'),
+            silent.contains("osascript exited") && silent.contains('3'),
             "{silent}"
         );
     }
@@ -209,7 +205,7 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let kept = keep(&images, temp.path(), ws.path(), "s").unwrap();
         let names: Vec<&str> = kept.iter().map(|file| file.name.as_str()).collect();
-        assert_eq!(names, ["clipboard-1.png", "clipboard-2.png"]);
+        assert_eq!(names, ["image-1.png", "image-2.png"]);
         assert_eq!(entries(temp.path()), 0);
 
         let ws = tempfile::tempdir().unwrap();

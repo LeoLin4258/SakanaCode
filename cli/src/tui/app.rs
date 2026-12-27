@@ -2,14 +2,12 @@
 //!
 //! Holds ALL the state (child modules are `impl App` extensions that see the
 //! private fields) and the small public surface `tui::run` drives. Each
-//! concern lives in its own file: input in `keys`/`composer`, the image on the
-//! clipboard in `clipboard_image`, protocol folding in `events`, painting in
-//! `transcript`/`chrome`, permission modes in `modes`, slash commands in
-//! `slash`, the Ctrl+O view in `tool_view`, the Ctrl+R search in
-//! `history_search`.
+//! concern lives in its own file: input in `keys`/`composer`, protocol
+//! folding in `events`, painting in `transcript`/`chrome`, permission modes
+//! in `modes`, slash commands in `slash`, the Ctrl+O view in `tool_view`, the
+//! Ctrl+R search in `history_search`.
 
 mod chrome;
-mod clipboard_image;
 mod composer;
 mod events;
 mod history_search;
@@ -73,6 +71,8 @@ pub enum Request {
     Fork,
     /// Suspend the TUI and open `$VISUAL` / `$EDITOR` on this draft.
     Edit(String),
+    /// Read the image on the system clipboard for the draft (Ctrl+V).
+    PasteImage,
     /// Fetch the quota for the `/usage` panel.
     Usage,
 }
@@ -164,9 +164,8 @@ pub struct App {
     /// Esc on an idle draft arms a clear; a second press confirms. Any other
     /// key disarms.
     clear_armed: bool,
-    /// What a command or a key just did, shown on the words line at rest
-    /// (`/copy`, Ctrl+V). Any key clears it, so it never reaches the
-    /// transcript.
+    /// What a command just did, shown on the words line at rest (`/copy`).
+    /// Any key clears it, so it never reaches the transcript.
     transient_note: Option<&'static str>,
     /// Selected row in the slash palette (only meaningful while it is open).
     palette_selected: usize,
@@ -525,9 +524,9 @@ pub fn env_key_note() -> Option<String> {
 pub(crate) mod test_support {
     //! Shared helpers for the app modules' tests.
 
-    use super::clipboard_image::Png;
     pub(crate) use super::Request;
     use super::*;
+    use crate::tui::clipboard_image::Png;
     use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifiers};
     use sakanacode_core::agent::{AgentState, UiKind};
     use sakanacode_core::policy::Policy;
@@ -636,9 +635,16 @@ pub(crate) mod test_support {
     pub(crate) fn png(tag: &str) -> Png {
         Png::new([b"\x89PNG\r\n\x1a\n", tag.as_bytes()].concat()).unwrap()
     }
-    /// Paste [`png`] as if it were on the clipboard.
+    /// Press Ctrl+V and answer the read it asks for with `clipboard`, the
+    /// way `tui::run` does.
+    pub(crate) fn ctrl_v(app: &mut App, clipboard: Result<Option<Png>, String>) {
+        app.on_term_event(ctrl('v'));
+        assert_eq!(app.take_request(), Some(Request::PasteImage));
+        app.paste_image(clipboard);
+    }
+    /// Press Ctrl+V with [`png`] of `tag` on the clipboard.
     pub(crate) fn paste_png(app: &mut App, tag: &str) {
-        app.paste_image_with(|| Ok(Some(png(tag))));
+        ctrl_v(app, Ok(Some(png(tag))));
     }
     /// The in-flight submission id — tests outside the `app` module need it
     /// to address terminal events at the real turn.
