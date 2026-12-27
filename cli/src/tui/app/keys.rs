@@ -169,8 +169,6 @@ impl App {
             KeyCode::Char('r') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.open_history_search()
             }
-            // Asked of the runtime, which answers with `paste_image`: no key
-            // press reads the clipboard here.
             KeyCode::Char('v') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.request = Some(Request::PasteImage)
             }
@@ -1080,8 +1078,7 @@ mod tests {
         ));
     }
 
-    /// The panels that own the keyboard keep it: Ctrl+V reads nothing there.
-    /// Nor does Ctrl+Alt+V, which is how Windows reports AltGr+V.
+    /// Ctrl+Alt+V reads nothing: Windows reports AltGr+V that way.
     #[tokio::test]
     async fn ctrl_v_reads_the_clipboard_in_the_composer_only() {
         let mut app = mk();
@@ -1160,8 +1157,6 @@ mod tests {
         assert_eq!(app.history.entries(), ["see this"]);
     }
 
-    /// A built-in command would clear the draft and run on its text alone.
-    /// With an image in the draft it does not run, typed right or wrong.
     #[tokio::test]
     async fn a_built_in_command_keeps_a_draft_with_an_image() {
         let (mut app, _ws) = mk_ws();
@@ -1188,8 +1183,6 @@ mod tests {
         }
     }
 
-    /// `[Image #1] /exit` is a prompt. Its text without the image is a
-    /// command, which `Up` and Enter would run.
     #[tokio::test]
     async fn a_prompt_that_reads_as_a_command_without_its_image_is_not_recalled() {
         let (mut app, convo, ws) = mk_live_ws();
