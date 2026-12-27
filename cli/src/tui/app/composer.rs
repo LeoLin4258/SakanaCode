@@ -246,7 +246,8 @@ impl Composer {
                 // the start, or goes to the first when fewer are left.
                 let copy = draft[..m.at].matches(marker).count();
                 let nth = text.match_indices(marker).map(|(at, _)| at).nth(copy);
-                Some((nth.or_else(|| text.find(marker))?, m.paste))
+                let at = nth.or_else(|| text.find(marker))?;
+                Some((at, m.paste))
             })
             .collect();
         labels.sort_unstable();
@@ -377,8 +378,9 @@ impl Composer {
     /// draft, and every copy of a marker gets the new number of its image.
     pub fn message(&self) -> Message {
         let (draft, marked) = self.expand();
-        // Every copy of a marker in the draft: where it starts, how long it
-        // is, the new number of its image, and whether it is the image's own.
+        // One pass over every copy: a new number can be shorter than the old
+        // one, so where an image's own marker lands is only known as the text
+        // is written.
         let mut copies = Vec::new();
         for (new, (&old, m)) in (1..).zip(&marked) {
             let marker = image_marker(old);
@@ -388,26 +390,25 @@ impl Composer {
         copies.sort_unstable();
 
         let mut text = String::new();
-        let mut own = Vec::new();
+        let mut starts = vec![0; marked.len()];
         let mut from = 0;
         for (at, len, new, is_own) in copies {
             text.push_str(&draft[from..at]);
             if is_own {
-                own.push((new, text.len()));
+                starts[new - 1] = text.len();
             }
             text.push_str(&image_marker(new));
             from = at + len;
         }
         text.push_str(&draft[from..]);
-        own.sort_unstable();
 
         let lead = text.len() - text.trim_start().len();
         Message {
             text: text.trim().to_string(),
-            images: own
+            images: starts
                 .into_iter()
                 .zip(marked.into_values())
-                .map(|((_, at), m)| (at - lead, m.image.clone()))
+                .map(|(at, m)| (at - lead, m.image.clone()))
                 .collect(),
         }
     }

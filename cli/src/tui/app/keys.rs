@@ -323,7 +323,7 @@ impl App {
                 return;
             }
         }
-        let (markers, images): (Vec<_>, Vec<_>) = images.into_iter().unzip();
+        let (starts, images): (Vec<_>, Vec<_>) = images.into_iter().unzip();
         let temp = std::env::temp_dir();
         let attachments = match clipboard_image::keep(&images, &temp, &self.cwd, &self.session_id) {
             Ok(kept) => kept,
@@ -345,7 +345,7 @@ impl App {
             .collect();
         self.remember(Entry {
             text: text.clone(),
-            images: markers.into_iter().zip(files.unwrap_or_default()).collect(),
+            images: starts.into_iter().zip(files.unwrap_or_default()).collect(),
         });
         self.send(text, attachments, is_cmd);
     }
