@@ -95,6 +95,90 @@ fn yes_deletes_the_named_session_and_a_second_run_deletes_nothing() {
     }
 }
 
+/// Two sessions can share a name that is also the end of the id of one of
+/// them. The id must not decide which one a script deletes: the next run of
+/// the same command would then delete the other.
+#[test]
+fn yes_refuses_a_name_that_two_sessions_share() {
+    let setup = Setup::new();
+    for id in [HUNT, HUNT_2] {
+        std::fs::write(setup.name_sidecar(id), "aa").unwrap();
+    }
+
+    for run in 1..=2 {
+        let refused = setup.delete(&["aa", "--yes"]);
+        assert_eq!(refused.status.code(), Some(1), "run {run}: {refused:?}");
+        assert!(setup.is_whole(HUNT) && setup.is_whole(HUNT_2), "run {run}");
+    }
+}
+
+/// A transcript that a person copied by hand has an id of no known format.
+/// When another session is named with that id, the argument names both: after
+/// the first deletion, the same command would delete the other session.
+#[test]
+fn yes_refuses_an_id_that_is_also_the_name_of_another_session() {
+    let setup = Setup::new();
+    let copied = setup.transcript("backup");
+    std::fs::copy(setup.transcript(HUNT), &copied).unwrap();
+    std::fs::write(setup.name_sidecar(HUNT_2), "backup").unwrap();
+
+    for run in 1..=2 {
+        let refused = setup.delete(&["backup", "--yes"]);
+        assert_eq!(refused.status.code(), Some(1), "run {run}: {refused:?}");
+        assert!(copied.exists() && setup.is_whole(HUNT_2), "run {run}");
+    }
+}
+
+/// The error of a deletion that stopped halfway asks to run it again with the
+/// id. With `--yes`, that id must never reach a session that is named with
+/// it, and it finishes the deletion once no session is.
+#[test]
+fn the_id_of_a_half_deleted_session_does_not_reach_its_namesake() {
+    let setup = Setup::new();
+    let copied = setup.transcript("backup");
+    std::fs::copy(setup.transcript(HUNT), &copied).unwrap();
+    setup.store().backfill(setup.workspace.path()).unwrap();
+    std::fs::remove_file(&copied).unwrap();
+    assert!(setup.is_indexed("backup"));
+    setup.store().rename(HUNT_2, "backup").unwrap();
+
+    let refused = setup.delete(&["backup", "--yes"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(setup.is_indexed("backup") && setup.is_whole(HUNT_2));
+
+    setup.store().rename(HUNT_2, "flaky hunt 2").unwrap();
+    let finished = setup.delete(&["backup", "--yes"]);
+    assert!(finished.status.success(), "{finished:?}");
+    assert!(!setup.is_indexed("backup") && setup.is_whole(HUNT_2));
+}
+
+/// A session that takes the id of another as its name must not take its
+/// place when the same command runs again.
+#[test]
+fn a_full_id_is_never_read_as_a_name() {
+    let setup = Setup::new();
+    std::fs::write(setup.name_sidecar(HUNT_2), HUNT).unwrap();
+
+    let first = setup.delete(&[HUNT, "--yes"]);
+    assert!(first.status.success(), "{first:?}");
+    assert!(!setup.transcript(HUNT).exists() && !setup.is_indexed(HUNT));
+    assert!(setup.is_whole(HUNT_2));
+
+    let second = setup.delete(&[HUNT, "--yes"]);
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    assert!(setup.is_whole(HUNT_2));
+
+    // Names match in either letter case, so an id in upper case must not
+    // reach one.
+    let upper_case = setup.delete(&[&HUNT.to_uppercase(), "--yes"]);
+    assert_eq!(upper_case.status.code(), Some(1), "{upper_case:?}");
+    assert!(setup.is_whole(HUNT_2));
+
+    let by_its_own_id = setup.delete(&[HUNT_2, "--yes"]);
+    assert!(by_its_own_id.status.success(), "{by_its_own_id:?}");
+    assert!(!setup.is_indexed(HUNT_2));
+}
+
 #[test]
 fn yes_refuses_a_partial_name_and_says_which_session_it_matched() {
     let setup = Setup::new();
