@@ -75,7 +75,7 @@ impl Failure {
         match self {
             Self::NotInstalled => format!("{program} is not installed"),
             Self::TimedOut => format!(
-                "{program} took longer than {} seconds",
+                "{program} was stopped, because the read took longer than {} seconds",
                 READ_LIMIT.as_secs()
             ),
             Self::Exited(status) => format!("{program} exited with {status}"),
@@ -219,7 +219,7 @@ fn output_by(child: &mut Child, deadline: Instant) -> io::Result<Output> {
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        // Its pipes are closed, so it is about to exit.
+        // A program whose pipes are closed is as a rule about to exit.
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -270,8 +270,7 @@ fn read_on(
                     }
                     Err(failure) => {
                         failures.push(failure.notice(reader.program));
-                        // The next program would wait for the same owner of
-                        // the clipboard, and double the freeze.
+                        // The time of this read is used up.
                         if matches!(failure, Failure::TimedOut) {
                             break;
                         }
@@ -562,7 +561,7 @@ mod tests {
     fn a_program_that_hangs_ends_the_read() {
         let note = |program: &str| {
             Err(format!(
-                "Could not read the clipboard: {program} took longer than 5 seconds"
+                "Could not read the clipboard: {program} was stopped, because the read took longer than 5 seconds"
             ))
         };
         let shot = puts_png("shot");

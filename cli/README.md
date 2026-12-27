@@ -57,7 +57,8 @@ the draft as long as its marker is there unchanged. After the editor, `Ctrl+Z`
 brings the draft back as it was, images included.
 
 Only the marker that `Ctrl+V` put there holds the image. Deleting it leaves the
-image out, and deleting a copy that you typed does not.
+image out, and deleting a copy that you typed does not. If you add or remove
+copies of a marker in the external editor, the image can end up on another copy.
 
 A built-in slash command does not run while the draft holds an image.
 

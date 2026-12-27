@@ -332,7 +332,7 @@ impl Composer {
         self.coalescing = false;
     }
 
-    /// Add `image` to the pastes under the `n`-th marker; returns its index.
+    /// Add `image` to the pastes under the number `n`; returns its index.
     fn keep_image(&mut self, n: usize, image: Image) -> usize {
         self.pastes.push((image_marker(n), Pasted::Image(n, image)));
         self.pastes.len() - 1
@@ -684,7 +684,7 @@ impl Composer {
     }
 }
 
-/// The marker for the `n`-th image of a text.
+/// The marker of the image with the number `n`.
 fn image_marker(n: usize) -> String {
     format!("[Image #{n}]")
 }
