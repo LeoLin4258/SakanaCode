@@ -9,12 +9,58 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 
-use common::mock_server::{serve, stream};
+use common::mock_server::{serve, serve_then_hang, stream};
 
 const COMMAND: &str =
     "for _ in $(seq 600); do [ -e finish ] && exit; echo >> beat; sleep 0.1; done";
+
+const ASK_MANIFEST: &str = r#"
+name = "@test/ask"
+kind = "middleware.wasm_module"
+api_version = "1.0.0"
+source = "./ask.wat"
+
+[contributes]
+hooks = ["tool.before_execute"]
+"#;
+
+/// A middleware module, as WebAssembly text, whose hook asks the model a
+/// question and waits for the answer. An interrupt does not cut that wait short.
+const ASK_MODULE: &str = r#"
+(component
+  (import "sakanacode:middleware/host@0.1.0" (instance $host
+    (export "simple-call-llm" (func (param "system-prompt" string) (param "user-message" string) (result string)))))
+  (core module $libc
+    (memory (export "memory") 64)
+    (global $next (mut i32) (i32.const 1024))
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (global.get $next)
+      (global.set $next (i32.add (global.get $next) (local.get 3)))))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "memory" (core memory $memory))
+  (alias core export $libc "realloc" (core func $realloc))
+  (core func $ask (canon lower (func $host "simple-call-llm") (memory $memory) (realloc $realloc)))
+  (core module $main
+    (import "env" "memory" (memory 1))
+    (import "env" "ask" (func $ask (param i32 i32 i32 i32 i32)))
+    (data (i32.const 16) "{\"actions\":[],\"commands\":[]}")
+    (func $answer (result i32)
+      (i32.store (i32.const 0) (i32.const 16))
+      (i32.store (i32.const 4) (i32.const 28))
+      (i32.const 0))
+    (func (export "handle") (param i32 i32) (result i32)
+      (call $ask (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1) (i32.const 64))
+      (call $answer))
+    (func (export "slash-commands") (param i32 i32) (result i32) (call $answer)))
+  (core instance $main (instantiate $main
+    (with "env" (instance (export "memory" (memory $memory)) (export "ask" (func $ask))))))
+  (func (export "handle") (param "event-json" string) (result string)
+    (canon lift (core func $main "handle") (memory $memory) (realloc $realloc)))
+  (func (export "slash-commands") (param "context-json" string) (result string)
+    (canon lift (core func $main "slash-commands") (memory $memory) (realloc $realloc))))
+"#;
 
 /// The replies of a model that runs [`COMMAND`] and then says "done".
 fn run_the_command() -> Vec<String> {
@@ -192,6 +238,41 @@ fn a_stopped_run_does_not_wait_for_an_unread_output_file() {
     let status = exit_status(&mut sakana);
 
     assert_eq!(status.code(), Some(143), "{status}");
+}
+
+#[test]
+fn a_stopped_run_reports_a_turn_that_ignores_the_interrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    // macOS finds this config folder through `HOME`, the others through
+    // `XDG_CONFIG_HOME`.
+    let config = dir.path().join("Library/Application Support");
+    let module = config.join("ai.sakana.sakanacode/wasm_middleware/ask");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(module.join("manifest.toml"), ASK_MANIFEST).unwrap();
+    std::fs::write(module.join("ask.wat"), ASK_MODULE).unwrap();
+    // Only the call. If the hook did not run, the next request would come after
+    // the command, too late to pass for the hook's question.
+    let (url, questions) = serve_then_hang(vec![run_the_command().remove(0)]);
+    let stdout = dir.path().join("stdout");
+    let mut sakana = sakana_exec(dir.path())
+        .arg("--json")
+        .env("SAKANA_BASE_URL", url)
+        .env("XDG_CONFIG_HOME", &config)
+        .stdout(std::fs::File::create(&stdout).unwrap())
+        .spawn()
+        .unwrap();
+    questions
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the hook never asked the model");
+
+    send(libc::SIGTERM, &sakana);
+    let status = exit_status(&mut sakana);
+
+    assert_eq!(status.code(), Some(143), "{status}");
+    let stdout = std::fs::read_to_string(&stdout).unwrap();
+    let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(last["type"], "turn.failed");
+    assert_eq!(last["error"]["message"], "interrupted");
 }
 
 #[test]

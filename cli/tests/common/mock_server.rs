@@ -2,6 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
 
 use serde_json::Value;
 
@@ -15,22 +16,59 @@ use serde_json::Value;
 ///
 /// The URL for `SAKANA_BASE_URL`.
 pub fn serve(replies: Vec<String>) -> String {
+    let mut replies = replies.into_iter();
+    listen(move |connection| {
+        let reply = replies.next().expect("a model request without a reply");
+        answer(connection, &reply);
+    })
+}
+
+/// Serve `replies` like [`serve`], and leave every `POST` after them unanswered.
+///
+/// # Returns
+///
+/// The URL for `SAKANA_BASE_URL`, and a receiver that gets a message whenever
+/// an unanswered request has arrived.
+#[allow(dead_code, reason = "exec_output.rs does not need it")]
+pub fn serve_then_hang(replies: Vec<String>) -> (String, mpsc::Receiver<()>) {
+    let mut replies = replies.into_iter();
+    let (arrived, arrivals) = mpsc::channel();
+    let mut unanswered = Vec::new();
+    let url = listen(move |connection| match replies.next() {
+        Some(reply) => answer(connection, &reply),
+        None => {
+            // Dropping the connection would close it, which is an answer too.
+            unanswered.push(connection);
+            let _ = arrived.send(());
+        }
+    });
+    (url, arrivals)
+}
+
+/// Answer model discovery on a local port, and pass each `POST` to `on_post`
+/// once it has been read.
+fn listen(mut on_post: impl FnMut(TcpStream) + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
-        let mut replies = replies.into_iter();
         for connection in listener.incoming() {
-            let mut connection = connection.unwrap();
-            let reply = if read_request(&connection).starts_with("GET ") {
-                "200 OK\r\nConnection: close\r\n\r\n{\"data\":[]}".to_owned()
+            let connection = connection.unwrap();
+            if read_request(&connection).starts_with("GET ") {
+                answer(
+                    connection,
+                    "200 OK\r\nConnection: close\r\n\r\n{\"data\":[]}",
+                );
             } else {
-                replies.next().expect("a model request without a reply")
-            };
-            // A run that a signal stopped may be gone before its answer.
-            let _ = write!(connection, "HTTP/1.1 {reply}");
+                on_post(connection);
+            }
         }
     });
     url
+}
+
+fn answer(mut connection: TcpStream, reply: &str) {
+    // A run that a signal stopped may be gone before its answer.
+    let _ = write!(connection, "HTTP/1.1 {reply}");
 }
 
 /// Read one request to its end and return its request line.
