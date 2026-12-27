@@ -214,6 +214,12 @@ impl Runtime {
             },
             _ = self.tick.tick() => self.app.on_tick(),
         }
+        // The app holds one request at a time, and an event of the core can
+        // ask for another, as a model switch does when a turn ends. What a
+        // key just asked for is served first.
+        if self.app.has_request() {
+            return Flow::Continue;
+        }
         self.drain_core_events().await
     }
 

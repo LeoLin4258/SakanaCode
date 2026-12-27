@@ -17,8 +17,8 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const PNG_HEADER: &[u8] = b"\0\0\0\x0dIHDR";
 
 // JavaScript for `osascript`: write the clipboard's image to stdout as a PNG,
-// or nothing when it holds none. A file copied in Finder carries its icon as
-// picture data, and the icon is not the image, so a file counts as none.
+// or nothing when it holds none. A file counts as none: one copied in Finder
+// may carry its icon as picture data, and the icon is not the image.
 const SCRIPT: &str = include_str!("clipboard_image.js");
 
 /// One still PNG image, held in memory. A clone shares the bytes.

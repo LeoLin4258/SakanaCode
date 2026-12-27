@@ -299,6 +299,11 @@ impl App {
         self.mode
     }
 
+    /// Whether a request waits for [`Self::take_request`].
+    pub fn has_request(&self) -> bool {
+        self.request.is_some()
+    }
+
     /// What the app asked `tui::run` to do since the last call, if anything.
     pub fn take_request(&mut self) -> Option<Request> {
         self.request.take()
