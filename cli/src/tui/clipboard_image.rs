@@ -43,9 +43,8 @@ impl Png {
             .strip_prefix(PNG_SIGNATURE)
             .filter(|chunks| chunks.starts_with(PNG_HEADER))
             .ok_or("The clipboard did not give a PNG image")?;
-        // `core` names a file's type from its content and sends an animated
-        // PNG under a type of its own, which it does not take from a tool
-        // either (`tools::media::validate`). A session keeps what it was sent.
+        // `core` refuses an animated PNG from a tool too
+        // (`tools::media::validate`), and a session keeps what it was sent.
         if is_animated(chunks) {
             return Err(
                 "The image on the clipboard is an animated PNG, which cannot be sent".to_owned(),
@@ -125,7 +124,7 @@ pub(super) fn keep(
         return Ok(Vec::new());
     }
     // `attachments::keep` takes files, and these images are none yet.
-    let dir = PrivateDir::create_new(temp.join(format!("sakana-clipboard-{}", new_session_id())))?;
+    let dir = Staging::create_new(temp.join(format!("sakana-clipboard-{}", new_session_id())))?;
     let mut files = Vec::new();
     for (i, image) in images.iter().enumerate() {
         let path = dir.0.join(format!("image-{}.png", i + 1));
@@ -135,32 +134,27 @@ pub(super) fn keep(
     attachments::keep(cwd, session_id, files)
 }
 
-/// A folder only this user can open, removed with its content on drop.
+/// The folder the images pass through on their way to the session, removed
+/// with its content on drop. On Unix only its owner can open it.
 #[derive(Debug)]
-struct PrivateDir(PathBuf);
+struct Staging(PathBuf);
 
-impl PrivateDir {
+impl Staging {
     /// Create the folder at `path`, where nothing may exist yet.
     fn create_new(path: PathBuf) -> Result<Self> {
-        create_private_dir(&path).with_context(|| format!("create {}", path.display()))?;
+        #[cfg(unix)]
+        let made = {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&path)
+        };
+        #[cfg(not(unix))]
+        let made = std::fs::create_dir(&path);
+        made.with_context(|| format!("create {}", path.display()))?;
         Ok(Self(path))
     }
 }
 
-#[cfg(unix)]
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    // No mode to set there: the folder takes the access rules of the one it
-    // is made in.
-    std::fs::create_dir(path)
-}
-
-impl Drop for PrivateDir {
+impl Drop for Staging {
     fn drop(&mut self) {
         if let Err(e) = std::fs::remove_dir_all(&self.0) {
             log::warn!("could not remove {}: {e}", self.0.display());
@@ -270,16 +264,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_private_dir_is_new_and_closed_to_others() {
+    fn the_staging_folder_is_new_and_closed_to_others() {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("dir");
-        let dir = PrivateDir::create_new(path.clone()).unwrap();
+        let dir = Staging::create_new(path.clone()).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
 
-        assert!(PrivateDir::create_new(path.clone()).is_err());
+        assert!(Staging::create_new(path.clone()).is_err());
         assert!(path.exists(), "the folder that was there first stays");
         drop(dir);
         assert!(!path.exists());

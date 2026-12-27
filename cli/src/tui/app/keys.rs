@@ -342,11 +342,12 @@ impl App {
     }
 
     /// What history keeps of the draft being sent: its text without the
-    /// images, since history holds text alone.
+    /// images.
     ///
-    /// `None` for a prompt that reads as a command that way: recalled, it would
-    /// run as one.
+    /// `None` for a prompt that reads as a command that way.
     fn recall(&self, is_cmd: bool) -> Option<String> {
+        // History holds text alone. Recalled, a prompt that reads as a
+        // command would run as one.
         let text = self.composer.expanded().trim().to_string();
         (is_cmd || slash::parse(&text).is_none()).then_some(text)
     }
