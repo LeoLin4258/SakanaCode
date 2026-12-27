@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::io::PipeReader;
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -86,6 +88,14 @@ fn command_stops(dir: &Path) -> bool {
     stopped.is_some()
 }
 
+/// Whether the pipe holds bytes that nobody has read yet.
+fn holds_bytes(reader: &PipeReader) -> bool {
+    let mut held: libc::c_int = 0;
+    // SAFETY: `FIONREAD` stores one `c_int` through the pointer.
+    let asked = unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &mut held) };
+    asked == 0 && held > 0
+}
+
 fn send(signal: libc::c_int, sakana: &Child) {
     let pid = libc::pid_t::try_from(sakana.id()).unwrap();
     // SAFETY: a plain syscall on a child that has not been waited for.
@@ -148,6 +158,39 @@ fn a_run_whose_output_nobody_reads_still_ends() {
     let status = exit_status(&mut sakana);
 
     assert!(command_stops(dir.path()), "the command is still running");
+    assert_eq!(status.code(), Some(143), "{status}");
+}
+
+#[test]
+fn a_stopped_run_does_not_wait_for_an_unread_output_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    let fd = writer.as_raw_fd();
+    // More than a pipe holds, so that the write to `-o` blocks.
+    let message = json!({"type": "response.output_text.delta", "delta": "x".repeat(200_000)});
+    let mut exec = sakana_exec(dir.path());
+    exec.env("SAKANA_BASE_URL", serve(vec![stream(&[message])]))
+        .args(["-o", &format!("/dev/fd/{fd}")]);
+    // SAFETY: `fcntl` is async-signal-safe and the closure allocates nothing.
+    unsafe {
+        exec.pre_exec(move || {
+            // Without this, `exec` would close the descriptor.
+            match libc::fcntl(fd, libc::F_SETFD, 0) {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        });
+    }
+    let mut sakana = exec.spawn().unwrap();
+    drop(writer);
+    wait_for(Duration::from_secs(30), || {
+        holds_bytes(&reader).then_some(())
+    })
+    .expect("the run never wrote its last message");
+
+    send(libc::SIGTERM, &sakana);
+    let status = exit_status(&mut sakana);
+
     assert_eq!(status.code(), Some(143), "{status}");
 }
 
