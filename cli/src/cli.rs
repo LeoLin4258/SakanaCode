@@ -208,7 +208,8 @@ pub enum SessionsCmd {
     /// deleted, so declining gives 1.
     Delete {
         /// The session to delete: its name or any part of it, otherwise a
-        /// session id, whole or unambiguously partial, as in `resume`.
+        /// session id, whole or unambiguously partial, as in `resume`. Unlike
+        /// in `resume`, a full session id is never read as a name.
         session: String,
         /// Delete without asking. SESSION must then be the full id, or an
         /// exact name that only one session has.

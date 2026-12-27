@@ -137,10 +137,13 @@ fn resolve_among(sessions: &[SessionSummary], needle: &str) -> Option<(SessionSu
 
 /// Resolve `needle` to the session that `sessions delete` would remove.
 ///
-/// `needle` resolves as [`resolve_session`] does.
+/// A `needle` is read as an id first. In the format of a full id it names the
+/// session with that id and no other: it is never matched against names. Any
+/// other `needle` then resolves as [`resolve_session`] does.
 ///
 /// [`list_sessions`] omits a session with no user message, and one whose
-/// deletion stopped halfway. Only the full id finds such a session.
+/// deletion stopped after its transcript was gone. Only the id finds such a
+/// session.
 ///
 /// # Returns
 ///
@@ -156,23 +159,53 @@ pub fn find_deletable(
     needle: &str,
 ) -> Result<(SessionSummary, Match)> {
     let needle = needle.trim();
-    if let Some(found) = resolve_among(&list_sessions(store, cwd), needle) {
-        return Ok(found);
-    }
-    let row = store
+    let sessions = list_sessions(store, cwd);
+    let by_id = store
         .list(Some(cwd))?
         .into_iter()
-        .find(|row| row.id == needle)
-        // Without the argument: it can be the name of a session that was
-        // just deleted, and the log file keeps every error.
-        .with_context(|| {
-            format!(
-                "no session in {} matches the argument \
-                 (an ambiguous name or prefix counts as no match; `sakana resume` lists them)",
-                cwd.display()
-            )
-        })?;
-    let unlisted = SessionSummary {
+        .find(|row| row.id == needle);
+    // The id comes before any name. The error of a deletion that stopped
+    // halfway asks for it, and by then the session may not be listed.
+    if let Some(row) = by_id {
+        // An id that another session has as its name would go on to name that
+        // session once this one is gone. A full id is never read as a name.
+        let also_a_name = !is_full_id(needle)
+            && sessions
+                .iter()
+                .any(|s| s.transcript.id != needle && s.has_name(needle));
+        let how = if also_a_name {
+            Match::Inexact
+        } else {
+            Match::Exact
+        };
+        let session = match sessions.into_iter().find(|s| s.transcript.id == needle) {
+            Some(listed) => listed,
+            None => summary_from_row(row)?,
+        };
+        return Ok((session, how));
+    }
+    let named = if is_full_id(needle) {
+        // Once the session with this id is gone, the same command must not go
+        // on to delete a session that is named with the id.
+        None
+    } else {
+        resolve_among(&sessions, needle)
+    };
+    // Without the argument: the log file keeps every error.
+    named.with_context(|| {
+        format!(
+            "no session in {} matches the argument \
+             (an ambiguous name or prefix counts as no match, \
+             and a full id is never read as a name; `sakana resume` lists them)",
+            cwd.display()
+        )
+    })
+}
+
+/// A summary from the index row alone, for a session that [`list_sessions`]
+/// omits.
+fn summary_from_row(row: SessionRow) -> Result<SessionSummary> {
+    Ok(SessionSummary {
         name: row.name,
         transcript: TranscriptSummary {
             id: row.id,
@@ -184,8 +217,29 @@ pub fn find_deletable(
             compacted: false,
             damaged: false,
         },
+    })
+}
+
+/// Whether `text` has the format of a full session id.
+///
+/// The core writes two: the one of [`transcript::new_session_id`], and
+/// `session_for_<agent id>` for the session of a sub-agent.
+fn is_full_id(text: &str) -> bool {
+    // In either letter case: names match in either case, so an id typed in
+    // upper case would otherwise still reach a session named with it.
+    let text = text.to_ascii_lowercase();
+    let Some((head, random)) = text.rsplit_once('-') else {
+        return false;
     };
-    Ok((unlisted, Match::Exact))
+    let hex = |len| random.len() == len && random.bytes().all(|b| b.is_ascii_hexdigit());
+    let millis = head.len() == 13 && head.bytes().all(|b| b.is_ascii_digit());
+    let sub_agent = head.strip_prefix("session_for_").is_some_and(|agent| {
+        !agent.is_empty()
+            && agent
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    (millis && hex(8)) || (sub_agent && hex(16))
 }
 
 /// The one session satisfying `pred`, or `None` when none or several do.
@@ -827,6 +881,84 @@ mod tests {
         store.rename(DOOMED, "aa").unwrap();
         store.rename(NEIGHBOUR, "AA").unwrap();
         assert_eq!(found("aa"), doomed(Match::Inexact));
+
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    #[test]
+    fn find_deletable_never_reads_a_full_id_as_a_name() {
+        // An id as the core makes one, so that the format read as an id is
+        // the format in use. The core has no function for the id of a
+        // sub-agent session, so that one is written out.
+        let sub_agent = "session_for_Helper_2-00000000deadbeef".to_owned();
+        for id in [transcript::new_session_id(), sub_agent] {
+            let cwd = tmp_dir("id_as_name");
+            let store = store_in(&cwd);
+            seed_session(&cwd, &id, &[("user", "one")]);
+            seed_session(&cwd, NEIGHBOUR, &[("user", "two")]);
+            store.backfill(&cwd).unwrap();
+            store.rename(NEIGHBOUR, &id).unwrap();
+            let found = |needle: &str| {
+                find_deletable(&store, &cwd, needle)
+                    .ok()
+                    .map(|(session, _)| session.transcript.id)
+            };
+
+            assert_eq!(found(&id), Some(id.clone()));
+            delete_session(&store, &cwd, &id).unwrap();
+
+            for needle in [id.clone(), format!(" {id} "), id.to_uppercase()] {
+                assert_eq!(found(&needle), None, "{needle:?}");
+                let resumed = resolve_session(&store, &cwd, &needle).expect("resumed by name");
+                assert_eq!(resumed.transcript.id, NEIGHBOUR, "{needle:?}");
+            }
+            for needle in [&id[..13], &id[..id.len() - 1], NEIGHBOUR] {
+                assert_eq!(found(needle).as_deref(), Some(NEIGHBOUR), "{needle:?}");
+            }
+
+            let _ = std::fs::remove_dir_all(&cwd);
+        }
+    }
+
+    #[test]
+    fn find_deletable_matches_an_id_as_it_is_written() {
+        let cwd = tmp_dir("id_case");
+        let store = seed_two_sessions(&cwd);
+        store.rename(NEIGHBOUR, DOOMED).unwrap();
+
+        // In upper case it is not the id of the one session, and a full id is
+        // never read as the name of the other.
+        assert!(find_deletable(&store, &cwd, &DOOMED.to_uppercase()).is_err());
+
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    #[test]
+    fn an_id_that_another_session_has_as_its_name_is_not_exact() {
+        let cwd = tmp_dir("id_and_name");
+        let store = seed_two_sessions(&cwd);
+        // A transcript that a person copied has an id of no known format.
+        seed_session(&cwd, "backup", &[("user", "three")]);
+        store.backfill(&cwd).unwrap();
+        let found = |needle: &str| {
+            let (session, matched) = find_deletable(&store, &cwd, needle).unwrap();
+            (session.transcript.id, matched)
+        };
+        let backup = |matched| ("backup".to_owned(), matched);
+
+        // A session that is named with its own id is no other session.
+        store.rename("backup", "backup").unwrap();
+        assert_eq!(found("backup"), backup(Match::Exact));
+        store.rename(NEIGHBOUR, "Backup").unwrap();
+        assert_eq!(found("backup"), backup(Match::Inexact));
+        // Not listed, as a deletion that stopped halfway leaves it.
+        std::fs::remove_file(session_file_path(&cwd, "backup")).unwrap();
+        assert_eq!(found("backup"), backup(Match::Inexact));
+        let (unlisted, _) = find_deletable(&store, &cwd, "backup").unwrap();
+        assert_eq!(unlisted.name.as_deref(), Some("backup"));
+        assert_eq!(unlisted.transcript.title, "three");
+        store.rename(NEIGHBOUR, "neighbour").unwrap();
+        assert_eq!(found("backup"), backup(Match::Exact));
 
         let _ = std::fs::remove_dir_all(&cwd);
     }
