@@ -243,7 +243,8 @@ async fn settle(
             if !opts.json {
                 note(&format!("{reason}; {} not written", path.display())).await;
             }
-        } else if let Err(e) = write_last_message(cwd, path, &last_message)
+        } else if let Err(e) = write_last_message(cwd, path, last_message)
+            .await
             .with_context(|| format!("writing last message to {}", path.display()))
         {
             log::error!("{e:#}");
@@ -305,18 +306,23 @@ async fn read_stdin_prompt() -> Result<String> {
 
 /// Write the final assistant message to `path` (resolved against `cwd` when
 /// relative), creating parent directories.
-fn write_last_message(cwd: &Path, path: &Path, text: &str) -> Result<()> {
+async fn write_last_message(cwd: &Path, path: &Path, text: String) -> Result<()> {
     let file = if path.is_absolute() {
         path.to_path_buf()
     } else {
         cwd.join(path)
     };
-    if let Some(parent) = file.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
+    // The target can be a pipe that nobody reads. A write that blocks this
+    // thread would keep it from seeing a signal.
+    tokio::task::spawn_blocking(move || {
+        if let Some(parent) = file.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
-    }
-    std::fs::write(&file, text)?;
+        std::fs::write(&file, text)
+    })
+    .await??;
     Ok(())
 }
 
@@ -325,12 +331,14 @@ mod tests {
     use super::*;
 
     /// `-o` resolves relative paths against the workspace and creates parents.
-    #[test]
-    fn last_message_lands_relative_to_the_workspace() {
+    #[tokio::test]
+    async fn last_message_lands_relative_to_the_workspace() {
         let dir = std::env::temp_dir().join(format!("sakanacode-lastmsg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        write_last_message(&dir, Path::new("out/reply.md"), "pong").unwrap();
+        write_last_message(&dir, Path::new("out/reply.md"), "pong".to_string())
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join("out/reply.md")).unwrap(),
             "pong"
