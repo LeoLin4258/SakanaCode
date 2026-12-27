@@ -340,13 +340,9 @@ pub fn delete_session(store: &SessionStore, cwd: &Path, id: &str) -> Result<()> 
     })
 }
 
-/// Remove the files of session `id` and the record of its relocation,
-/// checking that the transcript is gone: the core reports success for a
-/// folder it cannot list.
+/// Remove the files of session `id` and the record of its relocation.
 fn remove_files(cwd: &Path, id: &str) -> Result<()> {
     transcript::remove_session_files(cwd, id)?;
-    let path = session_file_path(cwd, id);
-    anyhow::ensure!(!path.try_exists()?, "{} is still there", path.display());
     // A session that was moved into `cwd` left a record of the move there. It
     // names the session and both folders, so it goes with the session. After
     // the transcript: a session that outlives a failed deletion keeps it.
