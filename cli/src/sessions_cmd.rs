@@ -4,9 +4,10 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use jiff::tz::TimeZone;
 use sakanacode_core::session::store::SessionStore;
 
-use crate::sessions::{self, Match};
+use crate::sessions::{self, Match, SessionSummary};
 use crate::spawn;
 
 /// `sessions delete`: delete the session of `cwd` that `needle` names.
@@ -27,8 +28,6 @@ pub fn delete(cwd: &Path, needle: &str, yes: bool) -> Result<()> {
     let store = SessionStore::open(&path)?;
     let (session, matched) = sessions::find_deletable(&store, cwd, needle)?;
     let id = &session.transcript.id;
-    // Pasted text or model output: an escape sequence would reach the terminal.
-    let label = session.label().replace(char::is_control, " ");
     // Every error is written to the log file, where a name or the first
     // prompt of an unnamed session would outlive the session. So the errors
     // name the session by its id alone and do not repeat the argument.
@@ -49,14 +48,7 @@ pub fn delete(cwd: &Path, needle: &str, yes: bool) -> Result<()> {
              to delete without asking."
         );
         let mut stderr = std::io::stderr().lock();
-        write!(
-            stderr,
-            "Session:       {label}\n\
-             ID:            {id}\n\
-             User messages: {}\n\
-             Delete it? This cannot be undone. [y/N] ",
-            session.transcript.turns
-        )?;
+        write!(stderr, "{}", question(&session, &TimeZone::system()))?;
         stderr.flush()?;
         drop(stderr);
 
@@ -70,6 +62,85 @@ pub fn delete(cwd: &Path, needle: &str, yes: bool) -> Result<()> {
         );
     }
     sessions::delete_session(&store, cwd, id)?;
-    eprintln!("Deleted session \"{label}\" ({id}).");
+    eprintln!("Deleted session \"{}\" ({id}).", label(&session));
     Ok(())
+}
+
+/// The question asked before deleting `session`, under what tells it apart
+/// from similar sessions. Times are in `tz`.
+fn question(session: &SessionSummary, tz: &TimeZone) -> String {
+    format!(
+        "Session:       {}\n\
+         ID:            {}\n\
+         User messages: {}\n\
+         Last active:   {}\n\
+         Delete it? This cannot be undone. [y/N] ",
+        label(session),
+        session.transcript.id,
+        session.transcript.turns,
+        last_active(session, tz)
+    )
+}
+
+fn label(session: &SessionSummary) -> String {
+    // Pasted text or model output: an escape sequence would reach the terminal.
+    session.label().replace(char::is_control, " ")
+}
+
+/// When `session` last had a record appended, to the minute in `tz`.
+fn last_active(session: &SessionSummary, tz: &TimeZone) -> String {
+    // Zero is a session with no time on record, not the year 1970.
+    let Some(at) = i64::try_from(session.transcript.updated_ms)
+        .ok()
+        .filter(|&ms| ms != 0)
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+    else {
+        return "unknown".to_owned();
+    };
+    at.to_zoned_datetime(tz.clone())
+        .strftime("%Y-%m-%d %H:%M %Z")
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use sakanacode_core::transcript::TranscriptSummary;
+
+    use super::*;
+
+    fn session(updated: &str) -> SessionSummary {
+        let updated: jiff::Timestamp = updated.parse().unwrap();
+        SessionSummary {
+            name: None,
+            transcript: TranscriptSummary {
+                id: "0000000001000-aaaaaaaa".to_owned(),
+                created_ms: 1000,
+                updated_ms: u64::try_from(updated.as_millisecond()).unwrap(),
+                turns: 3,
+                title: "fix the flaky test".to_owned(),
+                preview: Vec::new(),
+                compacted: false,
+                damaged: false,
+            },
+        }
+    }
+
+    #[test]
+    fn the_question_shows_the_last_activity_in_the_local_time_zone() {
+        let session = session("2027-01-08T12:34:56.789Z");
+        assert_eq!(
+            question(&session, &TimeZone::get("Asia/Tokyo").unwrap()),
+            "Session:       fix the flaky test\n\
+             ID:            0000000001000-aaaaaaaa\n\
+             User messages: 3\n\
+             Last active:   2027-01-08 21:34 JST\n\
+             Delete it? This cannot be undone. [y/N] "
+        );
+    }
+
+    #[test]
+    fn a_session_without_a_timestamp_has_an_unknown_last_activity() {
+        let asked = question(&session("1970-01-01T00:00:00Z"), &TimeZone::UTC);
+        assert!(asked.contains("Last active:   unknown\n"), "{asked:?}");
+    }
 }
