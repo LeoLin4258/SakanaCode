@@ -31,6 +31,7 @@ mod pragma;
 mod prefs;
 mod promotion_credit;
 mod sessions;
+mod sessions_cmd;
 mod spawn;
 mod textutils;
 mod tool_summary;
@@ -42,7 +43,7 @@ pub(crate) mod build_constants {
     include!(concat!(env!("OUT_DIR"), "/build_constants.rs"));
 }
 
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -211,7 +212,7 @@ async fn run(args: Cli) -> Result<()> {
             tui::run(cwd, mode, allow_network, client, engine, resume, store).await
         }
         Some(Command::Sessions { cmd }) => match cmd {
-            SessionsCmd::Delete { session, yes } => delete_session(&cwd, &session, yes),
+            SessionsCmd::Delete { session, yes } => sessions_cmd::delete(&cwd, &session, yes),
         },
         // Default: the interactive terminal UI (chat), on a new session.
         None => {
@@ -338,60 +339,6 @@ fn logout() -> Result<()> {
     } else {
         eprintln!("Not logged in.");
     }
-    Ok(())
-}
-
-/// Delete the session of `cwd` that `needle` names, once the user confirms.
-///
-/// `yes` skips the question, and `needle` must then be the full id or the
-/// exact name. Declining is an error, so a zero exit status always means that
-/// the session is gone.
-fn delete_session(cwd: &Path, needle: &str, yes: bool) -> Result<()> {
-    // Not `open_store`: with its in-memory fallback the files would go while
-    // the title stayed in the real index.
-    let path = SessionStore::default_path().context("no home folder for $SAKANA_HOME")?;
-    let store = SessionStore::open(&path)?;
-    let session = sessions::find_deletable(&store, cwd, needle)?;
-    let id = &session.transcript.id;
-    // Pasted text or model output: an escape sequence would reach the terminal.
-    let label = session.label().replace(char::is_control, " ");
-    if yes {
-        // A script that runs the same command twice must not go on to delete
-        // a session with a similar name.
-        anyhow::ensure!(
-            session.is_exactly(needle),
-            "{needle:?} matches session \"{label}\" ({id}) only partially; \
-             `--yes` needs the full id or the exact name"
-        );
-    } else {
-        anyhow::ensure!(
-            std::io::stdin().is_terminal(),
-            "cannot ask before deleting session \"{label}\" ({id}): stdin is not a terminal. \
-             Pass `--yes` with the full id or the exact name to delete without asking."
-        );
-        let mut stderr = std::io::stderr().lock();
-        write!(
-            stderr,
-            "Session:       {label}\n\
-             ID:            {id}\n\
-             User messages: {}\n\
-             Delete it? This cannot be undone. [y/N] ",
-            session.transcript.turns
-        )?;
-        stderr.flush()?;
-        drop(stderr);
-
-        let mut answer = String::new();
-        std::io::stdin()
-            .read_line(&mut answer)
-            .context("read the answer")?;
-        anyhow::ensure!(
-            spawn::is_yes(&answer),
-            "cancelled; session {id} was not deleted"
-        );
-    }
-    sessions::delete_session(&store, cwd, id)?;
-    eprintln!("Deleted session \"{label}\" ({id}).");
     Ok(())
 }
 
