@@ -9,6 +9,8 @@ use tempfile::TempDir;
 
 const HUNT: &str = "0000000001000-aaaaaaaa";
 const HUNT_2: &str = "0000000002000-bbbbbbbb";
+/// The first prompt of both sessions: the label of one that has no name.
+const PROMPT: &str = "fix the flaky test";
 
 /// A workspace with two similarly named sessions, and a `SAKANA_HOME`.
 struct Setup {
@@ -25,16 +27,25 @@ impl Setup {
         for (id, name) in [(HUNT, "flaky hunt"), (HUNT_2, "flaky hunt 2")] {
             let transcript = setup.transcript(id);
             std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-            let line = r#"{"type":"message","ts":1,"role":"user","content":"fix the flaky test"}"#;
+            let line = format!(r#"{{"type":"message","ts":1,"role":"user","content":"{PROMPT}"}}"#);
             std::fs::write(&transcript, format!("{line}\n")).unwrap();
-            // Indexed as the session's name by the first run that lists it.
-            std::fs::write(transcript.with_extension("name"), name).unwrap();
+            std::fs::write(setup.name_sidecar(id), name).unwrap();
         }
         setup
     }
 
     fn transcript(&self, id: &str) -> PathBuf {
         session_file_path(self.workspace.path(), id)
+    }
+
+    /// The file whose text the first run that lists the session indexes as
+    /// its name.
+    fn name_sidecar(&self, id: &str) -> PathBuf {
+        self.transcript(id).with_extension("name")
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.home.path().join("cli-log.txt")).unwrap()
     }
 
     /// Run `sakana sessions delete` with "y" waiting on a stdin that is not a
@@ -59,8 +70,11 @@ impl Setup {
     }
 
     fn is_indexed(&self, id: &str) -> bool {
-        let store = SessionStore::open(&self.home.path().join("sessions.db")).unwrap();
-        store.get(id).unwrap().is_some()
+        self.store().get(id).unwrap().is_some()
+    }
+
+    fn store(&self) -> SessionStore {
+        SessionStore::open(&self.home.path().join("sessions.db")).unwrap()
     }
 }
 
@@ -84,15 +98,75 @@ fn yes_deletes_the_named_session_and_a_second_run_deletes_nothing() {
 #[test]
 fn yes_refuses_a_partial_name_and_says_which_session_it_matched() {
     let setup = Setup::new();
-    let name = setup.transcript(HUNT).with_extension("name");
-    std::fs::write(name, "wasm\u{1b}[2J crash").unwrap();
 
-    let refused = setup.delete(&["wasm", "--yes"]);
+    let refused = setup.delete(&["hunt 2", "--yes"]);
 
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert!(setup.is_whole(HUNT) && setup.is_whole(HUNT_2));
     let stderr = String::from_utf8(refused.stderr).unwrap();
-    assert!(stderr.contains(HUNT), "{stderr:?}");
+    assert!(stderr.contains(HUNT_2), "{stderr:?}");
+    // By its id alone: no part of the name is repeated, or kept in the log.
+    assert!(
+        !stderr.contains("flaky") && !stderr.contains("hunt"),
+        "{stderr:?}"
+    );
+    let log = setup.log();
+    assert!(log.contains(HUNT_2), "{log}");
+    assert!(!log.contains("flaky") && !log.contains("hunt"), "{log}");
+}
+
+/// Every error is kept in the log file, and the label of a session with no
+/// name is its first prompt.
+#[test]
+fn a_refused_deletion_leaves_no_prompt_in_the_errors_or_the_log() {
+    let setup = Setup::new();
+    std::fs::remove_file(setup.name_sidecar(HUNT)).unwrap();
+
+    let partial = setup.delete(&["aaaaaaaa", "--yes"]);
+    let not_asked = setup.delete(&[HUNT]);
+
+    for refused in [partial, not_asked] {
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let stderr = String::from_utf8(refused.stderr).unwrap();
+        assert!(stderr.contains(HUNT), "{stderr:?}");
+        assert!(!stderr.contains(PROMPT), "{stderr:?}");
+    }
+    assert!(setup.is_whole(HUNT));
+    let deleted = setup.delete(&[HUNT, "--yes"]);
+    assert!(deleted.status.success(), "{deleted:?}");
+    // The label is still shown to the person, outside the errors.
+    assert!(String::from_utf8_lossy(&deleted.stderr).contains(PROMPT));
+
+    let log = setup.log();
+    assert_eq!(log.matches(HUNT).count(), 2, "both refusals:\n{log}");
+    assert!(!log.contains(PROMPT), "{log}");
+}
+
+/// A script that runs twice types the name of a session that is gone.
+#[test]
+fn a_name_that_matches_nothing_stays_out_of_the_errors_and_the_log() {
+    let setup = Setup::new();
+
+    let no_match = setup.delete(&["release notes", "--yes"]);
+
+    assert_eq!(no_match.status.code(), Some(1), "{no_match:?}");
+    let stderr = String::from_utf8(no_match.stderr).unwrap();
+    assert!(!stderr.contains("release notes"), "{stderr:?}");
+    let log = setup.log();
+    assert!(log.contains("[ERROR]"), "{log}");
+    assert!(!log.contains("release notes"), "{log}");
+}
+
+#[test]
+fn a_label_is_printed_without_its_control_characters() {
+    let setup = Setup::new();
+    std::fs::write(setup.name_sidecar(HUNT), "wasm\u{1b}[2J crash").unwrap();
+
+    let deleted = setup.delete(&[HUNT, "--yes"]);
+
+    assert!(deleted.status.success(), "{deleted:?}");
+    let stderr = String::from_utf8(deleted.stderr).unwrap();
+    assert!(stderr.contains("crash"), "{stderr:?}");
     assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
 }
 
