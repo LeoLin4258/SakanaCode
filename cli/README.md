@@ -39,18 +39,22 @@ current workspace (`-C` / `--cwd <DIR>` overrides the workspace directory).
 at most 20 MiB. The composer shows it as `[Image #1]`. Delete the marker to
 leave the image out. A pasted or dropped path stays text.
 
+The number names the image. You can type `[Image #1]` again to refer to the same
+image a second time. If you delete a marker, the numbers after it move down by
+one when the prompt is sent, in every place where they are written.
+
 This works on macOS and Linux only for now. On Linux it needs `wl-paste` (from
 wl-clipboard, for Wayland) or `xclip` (for X11), and the image has to be on the
-clipboard as a PNG.
+clipboard as a PNG. If the clipboard gives no answer within 5 seconds, `Ctrl+V`
+gives up and says so.
 
 `Up`, `Down` and `Ctrl+R` bring back a prompt with its images until you quit
 Sakana Code. In a later run, or once an image's file is gone from `.sakana/`,
 the prompt comes back as text and its `[Image #1]` attaches nothing.
 
 The external editor (`Ctrl+G`) shows the markers as text. An image stays with
-the draft as long as its marker is there unchanged. If the same marker is there
-twice, the first one counts. After the editor, `Ctrl+Z` brings the draft back
-as it was, images included.
+the draft as long as its marker is there unchanged. After the editor, `Ctrl+Z`
+brings the draft back as it was, images included.
 
 A built-in slash command does not run while the draft holds an image.
 
