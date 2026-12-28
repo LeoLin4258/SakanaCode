@@ -43,11 +43,11 @@ The marker stands for the path of a file. The model receives the path as text,
 not the image, and the agent opens the file with its `read_image` tool, which
 takes PNG, JPEG and WebP. Pasted text turns into markers only when it is nothing
 but absolute paths of such images, and at most ten of them. The path of any
-other file stays text, and so do a relative path, a path among other words, and
-a paste of more than ten paths, which becomes one `[Pasted text]` label when it
-is large, as before. If an image that would get a marker breaks a limit of the
-tool, for example because it has too many pixels, no marker shows and a note
-says why.
+other file stays text, and so do a relative path, a path among other words, a
+paste of more than ten paths, and a paste of more than 40,960 bytes. A large
+paste becomes one `[Pasted text]` label, as before. If an image that would get a
+marker breaks a limit of the tool, for example because it has too many pixels,
+no marker shows and a note says why.
 
 A path is sent as you pasted it, with a space between it and text that touches
 the marker. Two kinds of image are sent as the path of a copy: one from the
