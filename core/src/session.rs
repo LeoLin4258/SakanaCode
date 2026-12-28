@@ -3257,6 +3257,27 @@ mod tests {
         assert!(!session.is_busy());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupt_during_the_wait_limits_the_wait() {
+        let (session, _submitter, _rx_sub, _rx_event) = test_session_with_channels();
+        assert!(!session.set_busy());
+        Arc::clone(&session).spawn_task("stuck", |_session, _cancel| std::future::pending());
+        let wait = session.wait_task();
+        tokio::pin!(wait);
+        assert!(
+            tokio::time::timeout(TASK_STOP_GRACE * 2, &mut wait)
+                .await
+                .is_err(),
+            "a task that nobody interrupted may take its time"
+        );
+
+        session.cancel_task();
+
+        tokio::time::timeout(TASK_STOP_GRACE * 2, wait)
+            .await
+            .expect("the wait must end once the grace period is over");
+    }
+
     /// The summary folds turn calls and compaction calls alike, so a
     /// budgeting module sees real total spend.
     #[test]
