@@ -24,7 +24,6 @@ use sakanacode_core::session::store::SessionStore;
 use sakanacode_core::session::OpenSessionError;
 
 use crate::cli::PermissionMode;
-use crate::pathutils::open_regular;
 
 /// What a session's client is built with, on top of the key and endpoint the
 /// environment and `login` supply.
@@ -183,11 +182,19 @@ fn linked_worktree_dirs(worktree: &Path) -> Option<[PathBuf; 2]> {
 /// The text of a regular file of at most [`POINTER_FILE_LIMIT`] bytes.
 ///
 /// The files read for a `.git` pointer are workspace content: a FIFO there
-/// must not block startup, and a huge file must not be read whole.
+/// must not block startup, and a huge file must not be read whole. The kind
+/// is checked on the opened handle, which is the file that is then read.
 fn read_small(path: &Path) -> Option<String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut text = String::new();
-    open_regular(path)?
-        .take(POINTER_FILE_LIMIT + 1)
+    file.take(POINTER_FILE_LIMIT + 1)
         .read_to_string(&mut text)
         .ok()?;
     u64::try_from(text.len())

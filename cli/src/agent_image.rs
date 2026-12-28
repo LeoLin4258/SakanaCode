@@ -7,24 +7,12 @@
 //! it.
 
 use std::fmt;
-use std::io::Read;
-use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use sakanacode_core::tools::media::{self, Reject};
 
-use crate::pathutils::open_regular;
-
-/// The longest image that is checked. A longer one is refused for its length.
-// This keeps a huge file out of memory. It refuses no image that the agent can
-// open: the limit of `core` is far below. The CLI cannot name that limit,
-// `constants::tool::image::MAX_DECODED_BYTES`, because it is private to `core`.
-const MAX_CHECKED_BYTES: u64 = 32 * MIB;
-const MIB: u64 = 1024 * 1024;
-
-/// How much of a file [`type_of`] looks at.
-const HEAD_BYTES: u64 = 12;
+const MIB: usize = 1024 * 1024;
 
 /// An image that keeps the rules of `core` for what `read_image` returns.
 #[derive(Clone)]
@@ -54,14 +42,12 @@ impl AgentImage {
     ///
     /// Why it cannot, for a notice to the user.
     pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
-        let len = bytes.len() as u64;
-        if len > MAX_CHECKED_BYTES {
-            return Err(too_large(len));
-        }
         let (mime, extension) = type_of(&bytes).ok_or("it is not a PNG, JPEG or WebP image")?;
         let valid = media::validate(&format!("data:{mime};base64,{}", BASE64.encode(&bytes)))
             .map_err(|reject| match reject {
-                Reject::TooLargeEncoded | Reject::TooLargeDecoded => too_large(len),
+                Reject::TooLargeEncoded | Reject::TooLargeDecoded => {
+                    format!("{:.1} MiB is too large", bytes.len() as f64 / MIB as f64)
+                }
                 Reject::TooManyPixels { width, height } => {
                     format!("{width}x{height} is too many pixels")
                 }
@@ -81,25 +67,6 @@ impl AgentImage {
         })
     }
 
-    /// Read the file at `path` and check that the agent can open the image in it.
-    ///
-    /// # Errors
-    ///
-    /// Why it cannot, for a notice to the user.
-    pub fn read(path: &Path) -> Result<Self, String> {
-        let file = open_regular(path).ok_or("it could not be read")?;
-        let len = file.metadata().map_or(0, |meta| meta.len());
-        if len > MAX_CHECKED_BYTES {
-            return Err(too_large(len));
-        }
-        let mut bytes = Vec::new();
-        // The file may have grown since.
-        file.take(MAX_CHECKED_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("it could not be read: {e}"))?;
-        Self::new(bytes)
-    }
-
     /// The bytes of the image, as its file holds them.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -116,17 +83,6 @@ impl AgentImage {
     }
 }
 
-/// Whether `path` is a file of a type that the agent's `read_image` tool opens.
-///
-/// The tool may still refuse the image, see [`AgentImage::read`].
-pub fn is_image_file(path: &Path) -> bool {
-    let Some(file) = open_regular(path) else {
-        return false;
-    };
-    let mut head = Vec::new();
-    file.take(HEAD_BYTES).read_to_end(&mut head).is_ok() && type_of(&head).is_some()
-}
-
 /// The MIME type and the file extension of the image that starts with `head`,
 /// or `None` when the tool does not open its type.
 fn type_of(head: &[u8]) -> Option<(&'static str, &'static str)> {
@@ -139,11 +95,6 @@ fn type_of(head: &[u8]) -> Option<(&'static str, &'static str)> {
     } else {
         None
     }
-}
-
-/// The reason to refuse an image of `len` bytes for its size.
-fn too_large(len: u64) -> String {
-    format!("{:.1} MiB is too large", len as f64 / MIB as f64)
 }
 
 /// Images for tests across this crate.
@@ -220,30 +171,15 @@ pub(crate) mod fixture {
 mod tests {
     use super::*;
 
-    /// The reason that `bytes` are refused, from memory and from a file alike.
-    fn refused(bytes: &[u8]) -> String {
-        let why = AgentImage::new(bytes.to_vec()).expect_err("the image is taken");
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("image");
-        std::fs::write(&path, bytes).unwrap();
-        assert_eq!(AgentImage::read(&path).unwrap_err(), why);
-        why
-    }
-
     #[test]
     fn an_image_of_each_type_is_taken_as_it_is() {
-        let dir = tempfile::tempdir().unwrap();
-        // The type is told by the content.
-        let path = dir.path().join("image.txt");
         for (bytes, extension) in [
             (fixture::png("a"), "png"),
             (fixture::png_sized(2560, 1440), "png"),
             (fixture::jpeg(), "jpg"),
             (fixture::webp(), "webp"),
         ] {
-            std::fs::write(&path, &bytes).unwrap();
-            assert!(is_image_file(&path));
-            let image = AgentImage::read(&path).unwrap();
+            let image = AgentImage::new(bytes.clone()).unwrap();
             assert_eq!(image.bytes(), bytes);
             assert_eq!(image.extension(), extension);
         }
@@ -252,7 +188,7 @@ mod tests {
     #[test]
     fn an_image_that_the_tool_refuses_is_refused_with_the_reason() {
         let mut large = fixture::png("a");
-        large.resize(5 * MIB as usize, 0);
+        large.resize(5 * MIB, 0);
         for (bytes, why) in [
             // A whole screen of a 14 inch MacBook Pro.
             (
@@ -267,58 +203,14 @@ mod tests {
             (fixture::animated_png(), "it is an animated PNG"),
             (fixture::png("a")[..20].to_vec(), "it is damaged"),
             (b"GIF89a".to_vec(), "it is not a PNG, JPEG or WebP image"),
+            (
+                b"RIFF\x04\0\0\0WAVEfmt ".to_vec(),
+                "it is not a PNG, JPEG or WebP image",
+            ),
             (Vec::new(), "it is not a PNG, JPEG or WebP image"),
         ] {
-            assert_eq!(refused(&bytes), why);
+            assert_eq!(AgentImage::new(bytes).unwrap_err(), why);
         }
-    }
-
-    #[test]
-    fn a_huge_file_is_an_image_and_is_refused_for_its_length() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("huge.png");
-        std::fs::write(&path, fixture::png("a")).unwrap();
-        // Most file systems keep a hole here, not 2 GiB of zeros.
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        file.set_len(2048 * MIB).unwrap();
-        assert!(is_image_file(&path));
-        assert_eq!(
-            AgentImage::read(&path).unwrap_err(),
-            "2048.0 MiB is too large"
-        );
-    }
-
-    #[test]
-    fn a_file_of_another_type_is_no_image() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("image.png");
-        for bytes in [
-            &b""[..],
-            b"just text",
-            b"GIF89a",
-            b"\x89PNG",
-            b"RIFF",
-            b"RIFF\x04\0\0\0WAVEfmt ",
-        ] {
-            std::fs::write(&path, bytes).unwrap();
-            assert!(!is_image_file(&path), "{bytes:?}");
-        }
-        assert!(!is_image_file(dir.path()));
-        assert!(!is_image_file(&dir.path().join("missing.png")));
-        #[cfg(unix)]
-        assert!(!is_image_file(Path::new("/dev/zero")));
-    }
-
-    /// A pipe that nobody writes to would hold an open for good.
-    #[cfg(unix)]
-    #[test]
-    fn a_pipe_is_not_waited_for() {
-        let dir = tempfile::tempdir().unwrap();
-        let pipe = dir.path().join("pipe.png");
-        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-        assert!(made.unwrap().success());
-        assert!(!is_image_file(&pipe));
-        assert!(AgentImage::read(&pipe).is_err());
     }
 
     #[test]

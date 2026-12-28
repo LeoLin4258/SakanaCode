@@ -1,5 +1,5 @@
-//! Pasted images that get a file of the session, because they come from the
-//! clipboard or from a place where the agent may not read.
+//! Images from the clipboard, which get a file of the session that they were
+//! pasted in.
 //!
 //! The files are in `<cwd>/.sakana/sessions/<id>.images/`, which the core
 //! removes and relocates with every other `<id>.*` entry. A message names them
