@@ -1258,7 +1258,7 @@ mod tests {
     /// one would hold a copy.
     #[cfg(unix)]
     #[tokio::test]
-    async fn forty_image_paths_on_one_line_stay_text_and_none_is_read() {
+    async fn more_than_ten_image_paths_on_one_line_stay_text_and_none_is_read() {
         for content in [png("a"), png("a")[..20].to_vec()] {
             let (mut app, convo, ws) = mk_live_ws();
             let folder = tempfile::Builder::new()
