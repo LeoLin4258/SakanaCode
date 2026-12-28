@@ -163,15 +163,15 @@ pub fn fork(cwd: &Path, id: &str, text: &mut String) -> Result<()> {
 /// A `to` that exists is an error. On Unix so is a symlink in place of `from`,
 /// like anything else that is no regular file.
 fn copy_regular(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
     let mut options = fs::File::options();
     options.read(true);
     // Another process may have swapped the file since it was listed. Without
     // `O_NONBLOCK`, a FIFO would make the open wait for a writer.
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(
-        &mut options,
-        libc::O_NOFOLLOW | libc::O_NONBLOCK,
-    );
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let mut from = options.open(from)?;
     let meta = from.metadata()?;
     if !meta.is_file() {
@@ -185,10 +185,7 @@ fn copy_regular(from: &Path, to: &Path) -> io::Result<()> {
     // Whoever opens the copy before its permissions are set could read all of
     // it later, so it starts with the mode of the source, less the umask.
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(
-        &mut options,
-        std::os::unix::fs::MetadataExt::mode(&meta),
-    );
+    options.mode(meta.mode());
     let mut to = options.open(to)?;
     to.set_permissions(meta.permissions())?;
     io::copy(&mut from, &mut to).map(drop)
