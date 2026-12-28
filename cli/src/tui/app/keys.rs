@@ -104,7 +104,6 @@ impl App {
                     // What some terminals send for their paste key when the
                     // clipboard holds an image and no text.
                     self.request = Some(Request::PasteImage { quiet: true });
-                    return;
                 }
                 self.paste(&text);
                 self.palette_selected = 0;
@@ -1665,6 +1664,27 @@ mod tests {
                 read_clipboard(&mut app, trigger.clone(), Err("no display".to_owned()));
                 assert_eq!(notes(&app), [on_none, &["· no display"]].concat());
                 assert_eq!(app.composer.text, "look");
+            }
+        }
+    }
+
+    /// An empty paste ends a run of typing, like any other paste.
+    #[tokio::test]
+    async fn undo_after_an_empty_paste_keeps_what_was_typed_before_it() {
+        for (clipboard, steps) in [
+            (None, &["abcdef", "abc", ""][..]),
+            (
+                Some(png("a")),
+                &["abc[Image #1]def", "abc[Image #1]", "abc", ""],
+            ),
+        ] {
+            let mut app = mk();
+            typ(&mut app, "abc");
+            read_clipboard(&mut app, CtEvent::Paste(String::new()), Ok(clipboard));
+            typ(&mut app, "def");
+            for shown in steps {
+                assert_eq!(app.composer.text, *shown);
+                app.on_term_event(ctrl('z'));
             }
         }
     }
