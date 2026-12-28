@@ -25,6 +25,7 @@ mod history;
 mod licenses;
 mod logger;
 mod module;
+mod pathutils;
 mod prefs;
 mod promotion_credit;
 mod session_images;

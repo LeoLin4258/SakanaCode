@@ -16,6 +16,7 @@ use semver::Version;
 use serde::Deserialize;
 
 use super::SOURCE_TREE_REQUIRED;
+use crate::pathutils::normalize_path;
 
 const MIDDLEWARE_KIND: &str = "middleware.wasm_module";
 const MIDDLEWARE_API_VERSION: Version = Version::new(1, 0, 0);
@@ -659,22 +660,6 @@ pub(super) fn find_repo_root(start: &Path) -> Option<PathBuf> {
             && candidate.join("protocol/engine-api.v0.json").is_file())
         .then(|| candidate.to_path_buf())
     })
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    use std::path::Component;
-
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    normalized
 }
 
 static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);

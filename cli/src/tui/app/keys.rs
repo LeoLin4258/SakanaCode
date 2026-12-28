@@ -16,7 +16,9 @@ use super::op::{Operation, TurnState};
 use super::slash;
 use super::{image_paths, App, Block, Request};
 use crate::agent_image::AgentImage;
+use crate::pathutils::normalize_path;
 use crate::session_images::{self, SessionImage};
+use crate::spawn::policy_for;
 
 impl Edit {
     /// The editing keymap: every chord that edits the composer, and nothing
@@ -270,21 +272,44 @@ impl App {
     ///
     /// The text stays text when the agent cannot open one of the images, and a
     /// note says which and why.
+    ///
+    /// A marker is sent as the path that was pasted, but for one case: when
+    /// the permission mode does not let the agent read the file, it is sent as
+    /// the path of a copy, which is written with the message. The mode at the
+    /// paste decides, and a later change of it does not.
     fn paste(&mut self, text: &str) {
         let files = image_paths::find(text);
         if files.is_empty() {
             self.composer.paste(text);
             return;
         }
+        let policy = policy_for(self.mode, &self.cwd, self.allow_network);
         let mut images = Vec::new();
         for file in files {
-            if let Err(why) = AgentImage::read(Path::new(&file.path)) {
-                self.composer.paste(text);
-                self.note(format!("· The agent cannot open {}: {why}", file.path));
-                return;
-            }
-            images.push((file.at.clone(), text[file.at].to_owned()));
+            let path = Path::new(&file.path);
+            let image = match AgentImage::read(path) {
+                Ok(image) => image,
+                Err(why) => {
+                    self.composer.paste(text);
+                    self.note(format!("· The agent cannot open {}: {why}", file.path));
+                    return;
+                }
+            };
+            // The path alone is judged. The agent's tool also refuses a
+            // symlink that leads out of what it may read, and such a one gets
+            // no copy here.
+            let readable = policy.check_read(&normalize_path(path));
+            let copy = (!readable).then(|| SessionImage::new(&self.session_id, image));
+            images.push((file.at, copy));
         }
+        let images = images.into_iter().map(|(at, copy)| {
+            let path = match copy {
+                Some(copy) => self.hold(copy),
+                None => text[at.clone()].to_owned(),
+            };
+            (at, path)
+        });
+        let images: Vec<_> = images.collect();
         self.composer.paste_images(text, &images);
     }
 
@@ -531,7 +556,6 @@ mod tests {
     use super::*;
     use crate::agent_image::fixture;
     use crate::cli::PermissionMode;
-    use crate::spawn::policy_for;
     use sakanacode_core::session::client::Conversation;
     use sakanacode_core::transcript::{self, Record};
 
@@ -1149,6 +1173,84 @@ mod tests {
             app.on_term_event(k(KeyCode::Enter));
             assert_eq!(received(&convo).await, pasted);
         }
+    }
+
+    /// A folder outside the workspace and home, with [`write_files`] in it.
+    /// The system's temp folder is one, but not on Windows.
+    #[cfg(unix)]
+    fn outside(app: &App) -> (String, tempfile::TempDir) {
+        let folder = tempfile::tempdir().unwrap();
+        for mode in [PermissionMode::WorkspaceWrite, PermissionMode::ReadOnly] {
+            let readable = policy_for(mode, &app.cwd, true).check_read(folder.path());
+            assert!(!readable, "the agent may read the temp folder here");
+        }
+        (write_files(folder.path()), folder)
+    }
+
+    /// cmux and iTerm2 save a screenshot to the system's temp folder and paste
+    /// the path.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_image_that_the_agent_may_not_read_is_sent_as_the_path_of_a_copy() {
+        for mode in [PermissionMode::WorkspaceWrite, PermissionMode::ReadOnly] {
+            let (mut app, convo, ws) = mk_live_ws();
+            app.mode = mode;
+            let (dir, _folder) = outside(&app);
+            let inside = format!("{}/a.png", write_files(ws.path()));
+            typ(&mut app, "see ");
+            paste(
+                &mut app,
+                &format!("{dir}/my\\ shot.png {inside}\n{dir}/b.jpg "),
+            );
+            assert_eq!(
+                app.composer.text, "see [Image #1] [Image #2]\n[Image #3] ",
+                "{mode:?}"
+            );
+            assert_eq!(written(&ws), [""; 0], "nothing is sent yet");
+
+            app.on_term_event(k(KeyCode::Enter));
+            let [shot, jpeg] = [png("shot"), fixture::jpeg()].map(path_of_image);
+            assert!(shot.ends_with(".png") && jpeg.ends_with(".jpg"));
+            assert_eq!(
+                received(&convo).await,
+                format!("see {shot} {inside}\n{jpeg}")
+            );
+            let read = |path: &str| std::fs::read(ws.path().join(path)).unwrap();
+            assert_eq!(read(&shot), png("shot"));
+            assert_eq!(read(&jpeg), fixture::jpeg());
+            assert_eq!(written(&ws).len(), 2);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_image_outside_the_workspace_is_sent_as_pasted_in_full_access() {
+        let (mut app, convo, ws) = mk_live_ws();
+        app.mode = PermissionMode::FullAccess;
+        let (dir, _folder) = outside(&app);
+        let pasted = format!("{dir}/a.png '{dir}/my shot.png'");
+        paste(&mut app, &pasted);
+        assert_eq!(app.composer.text, "[Image #1] [Image #2]");
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(received(&convo).await, pasted);
+        assert_eq!(written(&ws), [""; 0]);
+    }
+
+    /// The path starts with the workspace and leads out of it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_path_that_leads_out_of_the_workspace_is_sent_as_the_path_of_a_copy() {
+        let (mut app, convo, ws) = mk_live_ws();
+        let (_, folder) = outside(&app);
+        assert_eq!(folder.path().parent(), ws.path().parent());
+        let name = folder.path().file_name().unwrap().display();
+        paste(
+            &mut app,
+            &format!("{}/../{name}/a.png", ws.path().display()),
+        );
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(received(&convo).await, path_of("a"));
+        assert_eq!(written(&ws), [path_of("a")]);
     }
 
     #[tokio::test]

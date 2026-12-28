@@ -1,8 +1,8 @@
-//! Images pasted from the clipboard, kept as files beside the session's
-//! transcript so that the agent can open them by path.
+//! Pasted images that get a file of the session, because they come from the
+//! clipboard or from a place where the agent may not read.
 //!
-//! They live in `<cwd>/.sakana/sessions/<id>.images/`, which the core removes
-//! and relocates with every other `<id>.*` entry. A message names them
+//! The files are in `<cwd>/.sakana/sessions/<id>.images/`, which the core
+//! removes and relocates with every other `<id>.*` entry. A message names them
 //! relative to the workspace: such a path has no space to split it, and it
 //! holds after the session is relocated.
 
