@@ -59,13 +59,8 @@ impl AgentImage {
             return Err(too_large(len));
         }
         let (mime, extension) = type_of(&bytes).ok_or("it is not a PNG, JPEG or WebP image")?;
-        match media::validate(&format!("data:{mime};base64,{}", BASE64.encode(&bytes))) {
-            Ok(valid) => Ok(Self {
-                bytes,
-                sha256: valid.meta.sha256,
-                extension,
-            }),
-            Err(reject) => Err(match reject {
+        let valid = media::validate(&format!("data:{mime};base64,{}", BASE64.encode(&bytes)))
+            .map_err(|reject| match reject {
                 Reject::TooLargeEncoded | Reject::TooLargeDecoded => too_large(len),
                 Reject::TooManyPixels { width, height } => {
                     format!("{width}x{height} is too many pixels")
@@ -78,8 +73,12 @@ impl AgentImage {
                 // The other rules hold for a URL that is built here. `core` may
                 // add one.
                 _ => "its read_image tool refuses it".to_owned(),
-            }),
-        }
+            })?;
+        Ok(Self {
+            bytes,
+            sha256: valid.meta.sha256,
+            extension,
+        })
     }
 
     /// Read the file at `path` and check that the agent can open the image in it.
@@ -121,9 +120,11 @@ impl AgentImage {
 ///
 /// The tool may still refuse the image, see [`AgentImage::read`].
 pub fn is_image_file(path: &Path) -> bool {
+    let Some(file) = open_regular(path) else {
+        return false;
+    };
     let mut head = Vec::new();
-    let read = open_regular(path).map(|file| file.take(HEAD_BYTES).read_to_end(&mut head));
-    matches!(read, Some(Ok(_))) && type_of(&head).is_some()
+    file.take(HEAD_BYTES).read_to_end(&mut head).is_ok() && type_of(&head).is_some()
 }
 
 /// The MIME type and the file extension of the image that starts with `head`,

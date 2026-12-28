@@ -63,18 +63,16 @@ fn readings(line: &str, escapes: bool) -> Vec<Vec<PastedPath>> {
     // ASCII only: other whitespace, such as the U+202F in the name of a macOS
     // screenshot, belongs to the path.
     let whole = line.trim_ascii();
+    if whole.is_empty() {
+        return vec![Vec::new()];
+    }
     let start = line.len() - line.trim_ascii_start().len();
-    let whole = (!whole.is_empty()).then(|| PastedPath {
+    let mut readings = vec![vec![PastedPath {
         at: start..start + whole.len(),
         path: whole.to_owned(),
-    });
-    [
-        Some(whole.into_iter().collect()),
-        shell_words(line, escapes),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    }]];
+    readings.extend(shell_words(line, escapes));
+    readings
 }
 
 /// `line` split at ASCII whitespace that is neither quoted nor escaped. The
