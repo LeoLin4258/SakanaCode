@@ -443,18 +443,25 @@ impl Session {
         }
     }
 
-    /// Wait until the foreground task is gone. An interrupted task that is still
-    /// running after [`TASK_STOP_GRACE`] is aborted.
+    /// Wait until the foreground task is gone.
+    ///
+    /// An interrupted task gets [`TASK_STOP_GRACE`] to stop and is then
+    /// aborted. That time starts with the wait, or with the interrupt if it
+    /// comes during the wait. The wait has no limit if nobody interrupts the
+    /// task or if its slot was already released.
     pub(crate) async fn wait_task(&self) {
         let Some(mut task) = self.task.lock().unwrap().take() else {
             return;
         };
-        let interrupted = self
-            .active_cancel_token()
-            .is_some_and(|cancel| cancel.is_cancelled());
-        if !interrupted {
+        let Some(cancel) = self.active_cancel_token() else {
             let _ = task.await;
-        } else if tokio::time::timeout(TASK_STOP_GRACE, &mut task)
+            return;
+        };
+        tokio::select! {
+            _ = &mut task => return,
+            () = cancel.cancelled() => {}
+        }
+        if tokio::time::timeout(TASK_STOP_GRACE, &mut task)
             .await
             .is_err()
         {
