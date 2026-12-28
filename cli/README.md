@@ -35,33 +35,24 @@ current workspace (`-C` / `--cwd <DIR>` overrides the workspace directory).
 
 ### Images
 
-Drop an image file on the terminal, or paste its path, and the composer shows
-`[Image #1]`. `Ctrl+V` does the same for an image on the clipboard, such as a
-screenshot. Delete the marker to leave the image out.
+`Ctrl+V` pastes the image on the clipboard, such as a screenshot. The composer
+shows `[Image #1]` for it. Delete the marker to leave the image out.
 
-The marker stands for the path of a file. The model receives the path as text,
-not the image, and the agent opens the file with its `read_image` tool, which
-takes PNG, JPEG and WebP. Pasted text turns into markers only when it is nothing
-but absolute paths of such images, and at most ten of them. The path of any
-other file stays text, and so do a relative path, a path among other words, a
-paste of more than ten paths, and a paste of more than 40,960 bytes. A large
-paste becomes one `[Pasted text]` label, as before. If an image that would get a
-marker breaks a limit of the tool, for example because it has too many pixels,
-no marker shows and a note says why.
+The marker is only for an image on the clipboard. A path that you paste stays
+text, also when it is the path of an image. So does the path that the terminal
+pastes when you drop a file on it.
 
-A path is sent as you pasted it, with a space between it and text that touches
-the marker. Two kinds of image are sent as the path of a copy: one from the
-clipboard, and one that the tool may not be able to read where it is. In
-`workspace-write` and `read-only` the tool reads files in the workspace and in
-your home folder, except some places at home that hold credentials, such as
-`~/.aws`, and except a file elsewhere that a symlink leads to. The permission
-mode at the time of the paste decides.
+When you send the message, the CLI writes the image to
+`.sakana/sessions/<session id>.images/` in the workspace. The model receives the
+path of that file as text, not the image, and the agent opens the file with its
+`read_image` tool. A space goes between the path and text that touches the
+marker. If the image breaks a limit of the tool, for example because it has too
+many pixels, no marker shows and a note says why.
 
-The copy is written to `.sakana/sessions/<session id>.images/` in the workspace
-when you send the message. It stays there as long as the session that you pasted
-the image in. A draft that you send in another session, and a prompt that you
-bring back in a later one with `Up`, name the file of that first session. A fork
-gets its own copies.
+The file stays there as long as the session that you pasted the image in. A
+draft that you send in another session, and a prompt that you bring back in a
+later one with `Up`, name the file of that first session. A fork gets its own
+copies.
 
 The terminal's own paste key, such as `Cmd+V`, also reads an image on the
 clipboard when the terminal passes the key on or sends an empty paste. If
