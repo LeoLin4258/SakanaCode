@@ -4,58 +4,60 @@
 //! own way to write one: as it is, or escaped or quoted for a shell. A path
 //! copied by hand arrives the same way.
 
-use std::fs::File;
-use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
 
-/// Where `text` names an image file, in order.
+use crate::agent_image;
+
+/// A path in a pasted text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PastedPath {
+    /// The bytes of the text it is written at, with its quotes and escapes.
+    pub(super) at: Range<usize>,
+    /// What it reads as, without them.
+    pub(super) path: String,
+}
+
+/// The image files that `text` names, in order.
 ///
-/// Empty unless `text` is nothing but absolute paths of images that the
-/// agent's `read_image` tool knows. A range covers a path as it is written,
-/// with its quotes and escapes, and what separates two paths is in none.
-pub(super) fn find(text: &str) -> Vec<Range<usize>> {
-    let mut found = Vec::new();
+/// Empty unless `text` is nothing but absolute paths, each of a file of a type
+/// that the agent opens as an image.
+pub(super) fn find(text: &str) -> Vec<PastedPath> {
+    let mut images = Vec::new();
     let mut start = 0;
     for line in text.split('\n') {
-        let Some(paths) = images_of_line(line) else {
+        let named = readings(line, !cfg!(windows))
+            .into_iter()
+            .find(|paths| paths.iter().all(is_image));
+        let Some(paths) = named else {
             return Vec::new();
         };
-        found.extend(paths.into_iter().map(|r| start + r.start..start + r.end));
+        images.extend(paths.into_iter().map(|PastedPath { at, path }| {
+            let at = start + at.start..start + at.end;
+            PastedPath { at, path }
+        }));
         start += line.len() + 1;
     }
-    found
+    images
 }
 
-/// Where `line` names an image file, or `None` when it holds anything else.
-fn images_of_line(line: &str) -> Option<Vec<Range<usize>>> {
-    readings(line, !cfg!(windows))
-        .into_iter()
-        .find_map(|words| {
-            words
-                .into_iter()
-                .map(|word| is_image(Path::new(&word.text)).then_some(word.range))
-                .collect()
-        })
-}
-
-/// A word of a line: where it is written, and what it reads as.
-#[derive(Clone, Debug, PartialEq)]
-struct Word {
-    range: Range<usize>,
-    text: String,
+/// Whether `pasted` is the absolute path of an image file. A relative path is
+/// more often a file to work on than a picture to look at.
+fn is_image(pasted: &PastedPath) -> bool {
+    let path = Path::new(&pasted.path);
+    path.is_absolute() && agent_image::is_image_file(path)
 }
 
 /// The lists of paths `line` can mean, likeliest first: one path as it is,
 /// spaces included, or the words a shell would split it into.
-fn readings(line: &str, escapes: bool) -> Vec<Vec<Word>> {
+fn readings(line: &str, escapes: bool) -> Vec<Vec<PastedPath>> {
     // ASCII only: other whitespace, such as the U+202F in the name of a macOS
     // screenshot, belongs to the path.
     let whole = line.trim_ascii();
     let start = line.len() - line.trim_ascii_start().len();
-    let whole = (!whole.is_empty()).then(|| Word {
-        range: start..start + whole.len(),
-        text: whole.to_owned(),
+    let whole = (!whole.is_empty()).then(|| PastedPath {
+        at: start..start + whole.len(),
+        path: whole.to_owned(),
     });
     [
         Some(whole.into_iter().collect()),
@@ -69,76 +71,69 @@ fn readings(line: &str, escapes: bool) -> Vec<Vec<Word>> {
 /// `line` split at ASCII whitespace outside quotes. The words read without
 /// their quotes, and without backslashes when those are `escapes`. `None` when
 /// a quote or an escape is left open.
-fn shell_words(line: &str, escapes: bool) -> Option<Vec<Word>> {
+fn shell_words(line: &str, escapes: bool) -> Option<Vec<PastedPath>> {
     let mut words = Vec::new();
-    let mut word: Option<Word> = None;
+    let mut word: Option<PastedPath> = None;
     let mut quote = None;
-    let mut chars = line.char_indices();
+    let mut chars = line.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         if quote.is_none() && c.is_ascii_whitespace() {
             words.extend(word.take());
             continue;
         }
-        let word = word.get_or_insert_with(|| Word {
-            range: at..at,
-            text: String::new(),
+        let word = word.get_or_insert_with(|| PastedPath {
+            at: at..at,
+            path: String::new(),
         });
         match c {
             _ if quote == Some(c) => quote = None,
             '\'' | '"' if quote.is_none() => quote = Some(c),
-            '\\' if escapes && quote != Some('\'') => word.text.push(chars.next()?.1),
-            _ => word.text.push(c),
+            '\\' if escapes && quote.is_none() => word.path.push(chars.next()?.1),
+            // Between double quotes a backslash escapes only these, and
+            // stands for itself before anything else.
+            '\\' if escapes && quote == Some('"') => {
+                let escaped = chars.next_if(|(_, next)| matches!(next, '"' | '\\' | '$' | '`'));
+                word.path.push(escaped.map_or(c, |(_, next)| next));
+            }
+            _ => word.path.push(c),
         }
-        word.range.end = chars.offset();
+        word.at.end = chars.peek().map_or(line.len(), |(next, _)| *next);
     }
     words.extend(word);
     quote.is_none().then_some(words)
 }
 
-/// Whether `path` is absolute and its file starts as a PNG, JPEG or WebP image
-/// does.
-fn is_image(path: &Path) -> bool {
-    // Opening a FIFO would wait for its writer.
-    if !path.is_absolute() || !path.metadata().is_ok_and(|meta| meta.is_file()) {
-        return false;
-    }
-    let mut head = Vec::new();
-    let read = File::open(path).and_then(|file| file.take(12).read_to_end(&mut head));
-    read.is_ok()
-        && (head.starts_with(b"\x89PNG\r\n\x1a\n")
-            || head.starts_with(b"\xff\xd8\xff")
-            || (head.starts_with(b"RIFF") && head.get(8..) == Some(b"WEBP")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_image::fixture;
 
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
     const SHOT: &str = "Screen Shot at 9.41.00\u{202f}PM.png";
 
     /// A folder of images, and of files that are none.
     fn folder() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (name, content) in [
-            (SHOT, PNG),
-            ("b.jpg", b"\xff\xd8\xff\xe0"),
-            ("c.webp", b"RIFF\x04\0\0\0WEBPVP8 "),
-            ("Bob's.png", PNG),
-            ("png.txt", PNG),
-            ("text.png", b"just text"),
-            ("d.gif", b"GIF89a"),
-            ("e.wav", b"RIFF\x04\0\0\0WAVEfmt "),
-            ("empty.png", b""),
+            (SHOT, fixture::png("shot")),
+            ("b.jpg", fixture::jpeg()),
+            ("c.webp", fixture::webp()),
+            ("Bob's.png", fixture::png("Bob")),
+            ("png.txt", fixture::png("txt")),
+            ("text.png", b"just text".to_vec()),
+            ("d.gif", b"GIF89a".to_vec()),
         ] {
             std::fs::write(dir.path().join(name), content).unwrap();
         }
+        // A backslash cannot be part of a name on Windows.
+        #[cfg(unix)]
+        std::fs::write(dir.path().join("a\\b.png"), fixture::png("backslash")).unwrap();
         dir
     }
 
     /// What `text` holds where it names an image.
     fn found(text: &str) -> Vec<&str> {
-        find(text).into_iter().map(|range| &text[range]).collect()
+        let images = find(text).into_iter();
+        images.map(|image| &text[image.at]).collect()
     }
 
     /// Each path is found as it is written, and nothing around it.
@@ -157,6 +152,9 @@ mod tests {
         if cfg!(unix) {
             paths.push(format!("{dir}/{}", SHOT.replace(' ', "\\ ")));
             paths.push(format!("'{dir}/Bob'\\''s.png'"));
+            // Between double quotes only some backslashes are escapes.
+            paths.push(format!("\"{dir}/a\\b.png\""));
+            paths.push(format!("\"{dir}/a\\\\b.png\""));
         }
         for path in &paths {
             assert_eq!(found(path), [path]);
@@ -186,9 +184,7 @@ mod tests {
             dir.clone(),
             format!("{dir}/missing.png"),
             format!("{dir}/text.png"),
-            format!("{dir}/empty.png"),
             format!("{dir}/d.gif"),
-            format!("{dir}/e.wav"),
             format!("look at {dir}/b.jpg"),
             format!("{dir}/b.jpg {dir}/text.png"),
             format!("{dir}/b.jpg\nand more"),
@@ -197,34 +193,29 @@ mod tests {
             format!("file://{dir}/b.jpg"),
         ];
         if cfg!(unix) {
-            cases.push("/dev/zero".to_owned());
+            // A relative path that leads to the image, by way of the root.
+            let depth = std::env::current_dir().unwrap().components().count();
+            let relative = format!("{}{}/b.jpg", "../".repeat(depth), &dir[1..]);
+            assert!(Path::new(&relative).is_file(), "{relative}");
+            cases.push(relative);
         }
         for text in cases {
             assert_eq!(found(&text), [""; 0], "{text:?}");
         }
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_fifo_is_not_waited_for() {
-        let folder = folder();
-        let path = folder.path().join("fifo.png");
-        let made = std::process::Command::new("mkfifo").arg(&path).status();
-        assert!(made.unwrap().success());
-        assert_eq!(found(path.to_str().unwrap()), [""; 0]);
-    }
-
-    /// On Windows a backslash separates directories.
-    #[test]
-    fn a_backslash_is_kept_where_it_is_no_escape() {
+    fn a_word_reads_without_its_quotes_and_escapes() {
         let read = |line: &str, escapes| -> Vec<String> {
             let words = shell_words(line, escapes).unwrap();
-            words.into_iter().map(|word| word.text).collect()
+            words.into_iter().map(|word| word.path).collect()
         };
+        assert_eq!(read(r"a\ b.png", true), ["a b.png"]);
+        assert_eq!(read(r#""a\b\"c\\d" 'a\b'"#, true), [r#"a\b"c\d"#, r"a\b"]);
+        // On Windows a backslash separates directories.
         assert_eq!(
             read(r#""C:\My Pics\a.png" C:\b.png"#, false),
             [r"C:\My Pics\a.png", r"C:\b.png"]
         );
-        assert_eq!(read(r"a\ b.png", true), ["a b.png"]);
     }
 }

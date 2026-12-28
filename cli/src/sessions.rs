@@ -503,7 +503,9 @@ mod tests {
         let cwd = tmp_dir("fork_images");
         let store = store_in(&cwd);
         let source = "0000000001000-aaaaaaaa";
-        let image = session_images::SessionImage::new(source, b"png".to_vec());
+        let png = crate::agent_image::fixture::png("a");
+        let image = crate::agent_image::AgentImage::new(png.clone()).unwrap();
+        let image = session_images::SessionImage::new(source, image);
         session_images::save(&cwd, &[&image]).unwrap();
         let text = format!("what is {}", image.path());
         let lines = [message("user", &text), fixture::compaction(&text)];
@@ -525,7 +527,7 @@ mod tests {
         assert_eq!(texts.len(), 2, "the message and its compacted copy");
         for text in texts {
             let path = text.strip_prefix("what is ").unwrap();
-            assert_eq!(std::fs::read(cwd.join(path)).unwrap(), b"png");
+            assert_eq!(std::fs::read(cwd.join(path)).unwrap(), png);
         }
 
         let _ = std::fs::remove_dir_all(&cwd);

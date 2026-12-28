@@ -12,24 +12,28 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use sakanacode_core::transcript::{new_session_id, sessions_dir};
-use sha2::{Digest, Sha256};
+
+use crate::agent_image::AgentImage;
+
+/// How many hex digits of an image's SHA-256 name its file.
+const NAME_DIGITS: usize = 16;
 
 /// A pasted image and the path its file gets when a message names it.
 #[derive(Clone, Debug)]
 pub struct SessionImage {
     path: String,
-    png: Vec<u8>,
+    image: AgentImage,
 }
 
 impl SessionImage {
-    /// Give the image `png` its path in the session `session_id`.
+    /// Give `image` its path in the session `session_id`.
     ///
     /// Nothing is written. The same image gets the same path.
-    pub fn new(session_id: &str, png: Vec<u8>) -> Self {
-        let hash = format!("{:x}", Sha256::digest(&png));
+    pub fn new(session_id: &str, image: AgentImage) -> Self {
+        let name = &image.sha256()[..NAME_DIGITS];
         Self {
-            path: format!("{}/{}.png", dir(session_id), &hash[..16]),
-            png,
+            path: format!("{}/{name}.{}", dir(session_id), image.extension()),
+            image,
         }
     }
 
@@ -56,10 +60,11 @@ pub fn save(cwd: &Path, images: &[&SessionImage]) -> Result<()> {
     let mut written = Vec::new();
     let saved = images.iter().try_for_each(|image| {
         let file = cwd.join(&image.path);
-        if fs::read(&file).is_ok_and(|bytes| bytes == image.png) {
+        let bytes = image.image.bytes();
+        if fs::read(&file).is_ok_and(|there| there == bytes) {
             return Ok(());
         }
-        write_whole(&file, &image.png).with_context(|| format!("write {}", image.path))?;
+        write_whole(&file, bytes).with_context(|| format!("write {}", image.path))?;
         written.push(file);
         Ok(())
     });

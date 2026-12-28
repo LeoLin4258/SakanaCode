@@ -17,6 +17,7 @@
 //!   --engine <engine>  → agent loop: `builtin` or a wasm engine manifest,
 //!                        imported exactly like the GUI's engine selector.
 
+mod agent_image;
 mod cli;
 mod doctor;
 mod headless;

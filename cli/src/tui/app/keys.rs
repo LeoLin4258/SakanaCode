@@ -4,6 +4,8 @@
 //! [`Composer`](super::composer::Composer), and slash lines run through the
 //! `slash` module.
 
+use std::path::Path;
+
 use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use sakanacode_core::session::client::UserInputOptions;
 use sakanacode_core::transcript::new_session_id;
@@ -13,6 +15,7 @@ use super::modal::Panel;
 use super::op::{Operation, TurnState};
 use super::slash;
 use super::{image_paths, App, Block, Request};
+use crate::agent_image::AgentImage;
 use crate::session_images::{self, SessionImage};
 
 impl Edit {
@@ -99,16 +102,7 @@ impl App {
                     self.request = Some(Request::PasteImage);
                     return;
                 }
-                let found = image_paths::find(&text);
-                if found.is_empty() {
-                    self.composer.paste(&text);
-                } else {
-                    let images = found
-                        .into_iter()
-                        .map(|at| (at.clone(), text[at].to_owned()));
-                    self.composer
-                        .paste_images(&text, &images.collect::<Vec<_>>());
-                }
+                self.paste(&text);
                 self.palette_selected = 0;
             }
             CtEvent::Resize(_, _) => {} // re-render falls out of the next draw
@@ -271,23 +265,57 @@ impl App {
         }
     }
 
-    /// Take what a read of the clipboard found: a PNG image goes into the
-    /// draft as a label, and anything else is noted.
-    pub fn paste_image(&mut self, read: Result<Option<Vec<u8>>, String>) {
-        match read {
-            Ok(Some(png)) => {
-                let image = SessionImage::new(&self.session_id, png);
-                self.composer
-                    .paste_images("", &[(0..0, image.path().to_owned())]);
-                self.clipboard_images.push(image);
-                self.palette_selected = 0;
-            }
-            // A line of the transcript, not the words line: that one shows a
-            // note only at rest, and the draft takes an image during a turn
-            // too.
-            Ok(None) => self.note("· No image on the clipboard".to_owned()),
-            Err(reason) => self.note(format!("· {reason}")),
+    /// Put the pasted `text` into the draft. When it is nothing but paths of
+    /// images, a marker stands for each.
+    ///
+    /// The text stays text when the agent cannot open one of the images, and a
+    /// note says which and why.
+    fn paste(&mut self, text: &str) {
+        let files = image_paths::find(text);
+        if files.is_empty() {
+            self.composer.paste(text);
+            return;
         }
+        let mut images = Vec::new();
+        for file in files {
+            if let Err(why) = AgentImage::read(Path::new(&file.path)) {
+                self.composer.paste(text);
+                self.note(format!("· The agent cannot open {}: {why}", file.path));
+                return;
+            }
+            images.push((file.at.clone(), text[file.at].to_owned()));
+        }
+        self.composer.paste_images(text, &images);
+    }
+
+    /// Take what a read of the clipboard found: an image that the agent can
+    /// open goes into the draft as a marker, and anything else is noted.
+    pub fn paste_image(&mut self, read: Result<Option<Vec<u8>>, String>) {
+        let note = match read {
+            Ok(Some(bytes)) => match AgentImage::new(bytes) {
+                Ok(image) => {
+                    let path = self.hold(SessionImage::new(&self.session_id, image));
+                    self.composer.paste_images("", &[(0..0, path)]);
+                    self.palette_selected = 0;
+                    return;
+                }
+                Err(why) => format!("The agent cannot open the image on the clipboard: {why}"),
+            },
+            Ok(None) => "No image on the clipboard".to_owned(),
+            Err(reason) => reason,
+        };
+        // A line of the transcript, not the words line: that one shows a note
+        // only at rest, and the draft takes an image during a turn too.
+        self.note(format!("· {note}"));
+    }
+
+    /// Keep `image` until a message names its path, and return the path.
+    fn hold(&mut self, image: SessionImage) -> String {
+        let path = image.path().to_owned();
+        if self.unsent_images.iter().all(|held| held.path() != path) {
+            self.unsent_images.push(image);
+        }
+        path
     }
 
     /// Ctrl+C: interrupt a running turn; else clear a non-empty composer; on an
@@ -340,11 +368,11 @@ impl App {
         }
     }
 
-    /// Write the files of the clipboard images whose paths the message `text`
+    /// Write the files of the unsent images whose paths the message `text`
     /// names, and drop the images it leaves out. When that fails, say why and
     /// return `false`: the message must not be sent.
     fn save_named_images(&mut self, text: &str) -> bool {
-        let images = self.clipboard_images.iter();
+        let images = self.unsent_images.iter();
         let named: Vec<_> = images.filter(|i| text.contains(i.path())).collect();
         if let Err(e) = session_images::save(&self.cwd, &named) {
             self.note(format!(
@@ -352,7 +380,7 @@ impl App {
             ));
             return false;
         }
-        self.clipboard_images.clear();
+        self.unsent_images.clear();
         true
     }
 
@@ -501,10 +529,11 @@ mod tests {
     use super::super::slash;
     use super::super::test_support::*;
     use super::*;
-    use sakanacode_core::protocol::Attachment;
+    use crate::agent_image::fixture;
+    use crate::cli::PermissionMode;
+    use crate::spawn::policy_for;
     use sakanacode_core::session::client::Conversation;
     use sakanacode_core::transcript::{self, Record};
-    use std::path::Path;
 
     #[tokio::test]
     async fn typing_builds_buffer_and_moves_cursor() {
@@ -931,33 +960,40 @@ mod tests {
         (app, convo, ws)
     }
 
-    /// The text and the attachments of the first message the session received.
-    async fn received(convo: &Conversation) -> (String, Vec<Attachment>) {
+    /// The text of the `n`-th message, from 0, that the session received from
+    /// the user. No file may be attached to it.
+    async fn received_nth(convo: &Conversation, n: usize) -> String {
         for _ in 0..1000 {
             let records = transcript::read_records(convo.transcript_path()).unwrap_or_default();
-            let message = records.into_iter().find_map(|record| match record {
+            let mut messages = records.into_iter().filter_map(|record| match record {
                 Record::Message { message, .. } if message.role == "user" => Some(message),
                 _ => None,
             });
-            if let Some(message) = message {
-                return (message.content.unwrap(), message.attachments);
+            if let Some(message) = messages.nth(n) {
+                assert_eq!(message.attachments, [], "a file was attached");
+                return message.content.unwrap();
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        panic!("the session received no message");
+        panic!("the session never received message {n}");
     }
 
-    /// The files that hold a PNG anywhere in the workspace `ws`, as paths
-    /// relative to it.
-    fn image_files(ws: &tempfile::TempDir) -> Vec<String> {
+    /// The text of the first message that the session received.
+    async fn received(convo: &Conversation) -> String {
+        received_nth(convo, 0).await
+    }
+
+    /// The image files that were written for the messages of the workspace
+    /// `ws`, as paths relative to it.
+    fn written(ws: &tempfile::TempDir) -> Vec<String> {
         let mut files = Vec::new();
-        let mut dirs = vec![ws.path().to_owned()];
+        let mut dirs = vec![ws.path().join(".sakana")];
         while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(dir).unwrap() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     dirs.push(path);
-                } else if std::fs::read(&path).unwrap().starts_with(&png("")) {
+                } else if crate::agent_image::is_image_file(&path) {
                     let path = path.strip_prefix(ws.path()).unwrap();
                     files.push(path.display().to_string());
                 }
@@ -967,11 +1003,16 @@ mod tests {
         files
     }
 
-    /// The path the image `png(tag)` gets in the session of the tests.
+    /// The path that `image` gets in the session of the tests.
+    fn path_of_image(image: Vec<u8>) -> String {
+        let image = AgentImage::new(image).unwrap();
+        let image = SessionImage::new("test-session-id", image);
+        image.path().to_owned()
+    }
+
+    /// [`path_of_image`] with the image `png(tag)`.
     fn path_of(tag: &str) -> String {
-        SessionImage::new("test-session-id", png(tag))
-            .path()
-            .to_owned()
+        path_of_image(png(tag))
     }
 
     fn paste(app: &mut App, text: &str) {
@@ -982,8 +1023,9 @@ mod tests {
     fn write_files(dir: &Path) -> String {
         for (name, content) in [
             ("a.png", png("a")),
-            ("b.jpg", b"\xff\xd8\xff\xe0".to_vec()),
+            ("b.jpg", fixture::jpeg()),
             ("my shot.png", png("shot")),
+            ("retina.png", fixture::png_sized(3024, 1964)),
             ("notes.png", b"just text".to_vec()),
         ] {
             std::fs::write(dir.join(name), content).unwrap();
@@ -991,89 +1033,129 @@ mod tests {
         dir.display().to_string()
     }
 
+    /// The notes on screen, in order.
+    fn notes(app: &App) -> Vec<&str> {
+        let blocks = app.transcript.blocks().iter();
+        blocks
+            .filter_map(|block| match block {
+                Block::Raw(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Stop the running turn, so that the next message starts its own.
+    fn stop(app: &mut App) {
+        app.on_term_event(k(KeyCode::Esc));
+        app.op = Operation::Idle(None);
+    }
+
+    /// A terminal hands over a dropped file by pasting its path. The session
+    /// gets what it would get for a paste of any other text.
     #[tokio::test]
     async fn a_pasted_image_path_shows_as_a_marker_and_is_sent_as_pasted() {
-        let files = tempfile::tempdir().unwrap();
-        let dir = write_files(files.path());
-        let mut cases = vec![
-            (format!("{dir}/a.png"), "[Image #1]"),
-            (format!("{dir}/my shot.png"), "[Image #1]"),
-            (format!("'{dir}/my shot.png'"), "[Image #1]"),
-            (format!("\"{dir}/my shot.png\""), "[Image #1]"),
-            (
-                format!("{dir}/a.png  {dir}/b.jpg"),
-                "[Image #1]  [Image #2]",
-            ),
-            (
-                format!("{dir}/a.png\n'{dir}/my shot.png'"),
-                "[Image #1]\n[Image #2]",
-            ),
-        ];
-        if cfg!(unix) {
-            cases.push((format!("{dir}/my\\ shot.png"), "[Image #1]"));
-            cases.push((
-                format!("{dir}/my\\ shot.png {dir}/a.png"),
-                "[Image #1] [Image #2]",
-            ));
-        }
-        for (pasted, shown) in cases {
+        for (paste_of, shown) in [
+            ("DIR/a.png", "[Image #1]"),
+            ("DIR/my shot.png", "[Image #1]"),
+            ("'DIR/my shot.png'", "[Image #1]"),
+            ("\"DIR/my shot.png\"", "[Image #1]"),
+            ("  DIR/a.png \r\n", "  [Image #1] \n"),
+            ("DIR/a.png  DIR/b.jpg ", "[Image #1]  [Image #2] "),
+            ("DIR/a.png\r'DIR/my shot.png'", "[Image #1]\n[Image #2]"),
+            #[cfg(unix)]
+            ("DIR/my\\ shot.png", "[Image #1]"),
+            #[cfg(unix)]
+            ("DIR/my\\ shot.png DIR/a.png", "[Image #1] [Image #2]"),
+        ] {
             let (mut app, convo, ws) = mk_live_ws();
+            let pasted = paste_of.replace("DIR", &write_files(ws.path()));
             typ(&mut app, "see ");
             paste(&mut app, &pasted);
             assert_eq!(app.composer.text, format!("see {shown}"), "{pasted}");
+            let markers = ["[Image #1]", "[Image #2]"];
+            let markers = &markers[..shown.matches("Image").count()];
+            assert_eq!(image_chips(&mut app), markers, "{pasted}");
 
             app.on_term_event(k(KeyCode::Enter));
             assert!(app.composer.is_empty());
-            assert_eq!(received(&convo).await, (format!("see {pasted}"), vec![]));
-            assert_eq!(image_files(&ws), [""; 0]);
+            let sent = pasted.replace("\r\n", "\n").replace('\r', "\n");
+            assert_eq!(received(&convo).await, format!("see {sent}").trim());
+            assert_eq!(written(&ws), [""; 0]);
+            assert_eq!(notes(&app), [""; 0]);
         }
     }
 
-    /// A terminal may end the path of a dropped file with a space.
+    /// Also when the paste has more lines than one that goes in as a
+    /// `[Pasted text]` label.
     #[tokio::test]
-    async fn what_is_pasted_around_a_path_stays_text() {
-        let files = tempfile::tempdir().unwrap();
-        let dir = write_files(files.path());
-        let mut app = mk();
-        paste(&mut app, &format!(" {dir}/a.png \r\n"));
-        assert_eq!(app.composer.text, " [Image #1] \n");
-        assert_eq!(app.composer.expanded(), format!(" {dir}/a.png \n"));
+    async fn a_paste_of_many_image_paths_shows_a_marker_for_each() {
+        let (mut app, convo, ws) = mk_live_ws();
+        let pasted = format!("{}/a.png\n", write_files(ws.path())).repeat(11);
+        paste(&mut app, &pasted);
+        let markers: String = (1..=11).map(|n| format!("[Image #{n}]\n")).collect();
+        assert_eq!(app.composer.text, markers);
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(received(&convo).await, pasted.trim());
     }
 
     #[tokio::test]
     async fn any_other_paste_stays_text() {
-        let files = tempfile::tempdir().unwrap();
-        let dir = write_files(files.path());
         // Where a relative path leads to an image.
         let target = std::env::current_dir().unwrap().join("target");
         let near = tempfile::tempdir_in(target).unwrap();
         write_files(near.path());
         let name = near.path().file_name().unwrap().to_str().unwrap();
-        for text in [
-            format!("{dir}/notes.png"),
-            format!("{dir}/missing.png"),
-            format!("target/{name}/a.png"),
-            format!("look at {dir}/a.png"),
-            format!("{dir}/a.png {dir}/notes.png"),
+        for paste_of in [
+            "DIR/notes.png",
+            "DIR/missing.png",
+            &format!("target/{name}/a.png"),
+            "look at DIR/a.png",
+            "DIR/a.png DIR/notes.png",
+            // One that the agent cannot open is not what keeps this text.
+            "DIR/retina.png DIR/notes.png",
         ] {
-            let mut app = mk();
-            paste(&mut app, &text);
-            assert_eq!(app.composer.text, text);
-            assert!(app.composer.label_ranges().is_empty());
+            let (mut app, convo, ws) = mk_live_ws();
+            let pasted = paste_of.replace("DIR", &write_files(ws.path()));
+            paste(&mut app, &pasted);
+            assert_eq!(app.composer.text, pasted);
+            assert_eq!(notes(&app), [""; 0]);
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo).await, pasted);
         }
 
-        let mut app = mk();
-        let long = format!("{dir}/a.png\n").repeat(11) + "and more";
+        let (mut app, _convo, ws) = mk_live_ws();
+        let long = format!("{}/a.png\n", write_files(ws.path())).repeat(11) + "and more";
         paste(&mut app, &long);
         assert_eq!(app.composer.text, "[Pasted text #1 +12 lines]");
     }
 
+    /// The agent's tool would open the file, and the model would not get to
+    /// see the image.
+    #[tokio::test]
+    async fn the_path_of_an_image_that_the_agent_cannot_open_stays_text() {
+        for paste_of in ["DIR/retina.png", "DIR/a.png 'DIR/retina.png' DIR/b.jpg"] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let dir = write_files(ws.path());
+            let pasted = paste_of.replace("DIR", &dir);
+            paste(&mut app, &pasted);
+            assert_eq!(app.composer.text, pasted);
+            assert_eq!(image_chips(&mut app), [""; 0]);
+            assert_eq!(
+                notes(&app),
+                [format!(
+                    "· The agent cannot open {dir}/retina.png: 3024x1964 is too many pixels"
+                )]
+            );
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo).await, pasted);
+        }
+    }
+
     #[tokio::test]
     async fn a_deleted_marker_sends_nothing_of_its_path_and_undo_brings_it_back() {
-        let files = tempfile::tempdir().unwrap();
-        let path = format!("{}/a.png", write_files(files.path()));
         for undo in [false, true] {
-            let (mut app, convo, _ws) = mk_live_ws();
+            let (mut app, convo, ws) = mk_live_ws();
+            let path = format!("{}/a.png", write_files(ws.path()));
             typ(&mut app, "see ");
             paste(&mut app, &path);
             app.on_term_event(k(KeyCode::Backspace));
@@ -1088,7 +1170,7 @@ mod tests {
             } else {
                 "see".to_owned()
             };
-            assert_eq!(received(&convo).await, (sent, vec![]));
+            assert_eq!(received(&convo).await, sent);
         }
     }
 
@@ -1100,8 +1182,8 @@ mod tests {
         app.on_term_event(k(KeyCode::Backspace));
         typ(&mut app, "[Image #1]");
         app.on_term_event(k(KeyCode::Enter));
-        assert_eq!(received(&convo).await, ("[Image #1]".to_owned(), vec![]));
-        assert_eq!(image_files(&ws), [""; 0]);
+        assert_eq!(received(&convo).await, "[Image #1]");
+        assert_eq!(written(&ws), [""; 0]);
     }
 
     #[tokio::test]
@@ -1110,18 +1192,41 @@ mod tests {
         typ(&mut app, "what is ");
         ctrl_v(&mut app, Ok(Some(png("shot"))));
         assert_eq!(app.composer.text, "what is [Image #1]");
-        assert_eq!(image_files(&ws), [""; 0], "nothing is sent yet");
+        assert_eq!(image_chips(&mut app), ["[Image #1]"]);
+        assert_eq!(written(&ws), [""; 0], "nothing is sent yet");
 
         app.on_term_event(k(KeyCode::Enter));
         assert!(app.composer.is_empty());
-        let (text, attachments) = received(&convo).await;
-        assert_eq!(attachments, []);
+        let text = received(&convo).await;
         let path = text.strip_prefix("what is ").unwrap();
-        assert_eq!(std::fs::read(ws.path().join(path)).unwrap(), png("shot"));
-        assert_eq!(image_files(&ws), [path]);
+        let file = ws.path().join(path);
+        assert_eq!(std::fs::read(&file).unwrap(), png("shot"));
+        assert_eq!(written(&ws), [path]);
+        // The agent opens the file itself, in each mode that confines it.
+        for mode in [PermissionMode::WorkspaceWrite, PermissionMode::ReadOnly] {
+            assert!(policy_for(mode, ws.path(), true).check_read(&file));
+        }
 
         transcript::remove_session_files(ws.path(), "test-session-id").unwrap();
-        assert_eq!(image_files(&ws), [""; 0], "it goes with its session");
+        assert_eq!(written(&ws), [""; 0], "it goes with its session");
+    }
+
+    #[tokio::test]
+    async fn a_clipboard_image_that_the_agent_cannot_open_is_noted() {
+        for (clipboard, why) in [
+            (
+                fixture::png_sized(3024, 1964),
+                "3024x1964 is too many pixels",
+            ),
+            (b"GIF89a".to_vec(), "it is not a PNG, JPEG or WebP image"),
+        ] {
+            let mut app = mk();
+            typ(&mut app, "look");
+            ctrl_v(&mut app, Ok(Some(clipboard)));
+            assert_eq!(app.composer.text, "look");
+            let note = format!("· The agent cannot open the image on the clipboard: {why}");
+            assert_eq!(notes(&app), [note]);
+        }
     }
 
     #[tokio::test]
@@ -1130,22 +1235,31 @@ mod tests {
         app.op = Operation::Turn(TurnState::new("t".into()));
         ctrl_v(&mut app, Ok(Some(png("a"))));
         app.on_term_event(k(KeyCode::Enter));
-        assert_eq!(received(&convo).await, (path_of("a"), vec![]));
-        assert_eq!(image_files(&ws), [path_of("a")]);
+        assert_eq!(received(&convo).await, path_of("a"));
+        assert_eq!(written(&ws), [path_of("a")]);
     }
 
     /// Two paths in a row, or a path and a word, would read as one.
     #[tokio::test]
-    async fn the_path_of_a_clipboard_image_stands_apart_from_what_it_touches() {
-        let mut app = mk();
-        typ(&mut app, "see");
+    async fn the_path_of_an_image_is_sent_apart_from_what_its_marker_touches() {
+        let (mut app, convo, ws) = mk_live_ws();
+        let pasted = format!("{}/b.jpg", write_files(ws.path()));
         ctrl_v(&mut app, Ok(Some(png("a"))));
-        ctrl_v(&mut app, Ok(Some(png("b"))));
+        typ(&mut app, "what");
+        paste(&mut app, &pasted);
+        paste(&mut app, &pasted);
         typ(&mut app, "と ");
         ctrl_v(&mut app, Ok(Some(png("c"))));
-        assert_eq!(app.composer.text, "see[Image #1][Image #2]と [Image #3]");
-        let [a, b, c] = ["a", "b", "c"].map(path_of);
-        assert_eq!(app.composer.expanded(), format!("see {a} {b} と {c}"));
+        assert_eq!(
+            app.composer.text,
+            "[Image #1]what[Image #2][Image #3]と [Image #4]"
+        );
+        app.on_term_event(k(KeyCode::Enter));
+        let [a, c] = ["a", "c"].map(path_of);
+        assert_eq!(
+            received(&convo).await,
+            format!("{a} what {pasted} {pasted} と {c}")
+        );
     }
 
     #[tokio::test]
@@ -1154,12 +1268,13 @@ mod tests {
         ctrl_v(&mut app, Ok(Some(png("a"))));
         ctrl_v(&mut app, Ok(Some(png("a"))));
         ctrl_v(&mut app, Ok(Some(png("b"))));
+        assert_eq!(app.unsent_images.len(), 2, "held in memory once");
         app.on_term_event(k(KeyCode::Enter));
         let [a, b] = ["a", "b"].map(path_of);
-        assert_eq!(received(&convo).await.0, format!("{a} {a} {b}"));
+        assert_eq!(received(&convo).await, format!("{a} {a} {b}"));
         let mut expected = [a, b];
         expected.sort();
-        assert_eq!(image_files(&ws), expected);
+        assert_eq!(written(&ws), expected);
     }
 
     #[tokio::test]
@@ -1170,8 +1285,8 @@ mod tests {
         ctrl_v(&mut app, Ok(Some(png("kept"))));
         assert_eq!(app.composer.text, "[Image #2]");
         app.on_term_event(k(KeyCode::Enter));
-        assert_eq!(received(&convo).await, (path_of("kept"), vec![]));
-        assert_eq!(image_files(&ws), [path_of("kept")]);
+        assert_eq!(received(&convo).await, path_of("kept"));
+        assert_eq!(written(&ws), [path_of("kept")]);
     }
 
     #[tokio::test]
@@ -1188,18 +1303,18 @@ mod tests {
 
         assert!(!app.is_busy());
         assert_eq!(app.composer.text, "see [Image #1][Image #2]");
+        assert_eq!(image_chips(&mut app), ["[Image #1]", "[Image #2]"]);
         assert!(matches!(
-            app.transcript.blocks(),
-            [Block::Banner, Block::Raw(t)]
-                if t.starts_with("· Message not sent, the pasted image could not be saved: ")
+            notes(&app)[..],
+            [note] if note.starts_with("· Message not sent, the pasted image could not be saved: ")
         ));
         assert!(app.history.entries().is_empty());
-        assert_eq!(image_files(&ws), [""; 0], "the first is gone again");
+        assert_eq!(written(&ws), [""; 0], "the first is gone again");
 
         std::fs::remove_dir(&blocker).unwrap();
         app.on_term_event(k(KeyCode::Enter));
         assert!(app.is_busy() && app.composer.is_empty());
-        assert_eq!(image_files(&ws).len(), 2);
+        assert_eq!(written(&ws).len(), 2);
     }
 
     #[tokio::test]
@@ -1210,12 +1325,11 @@ mod tests {
             name: "deploy".to_string(),
             descriptions: std::collections::HashMap::new(),
         }]);
-        typ(&mut app, "/deploy ");
+        typ(&mut app, "/deploy");
         ctrl_v(&mut app, Ok(Some(png("a"))));
         app.on_term_event(k(KeyCode::Enter));
-        let sent = format!("/deploy {}", path_of("a"));
-        assert_eq!(received(&convo).await, (sent, vec![]));
-        assert_eq!(image_files(&ws), [path_of("a")]);
+        assert_eq!(received(&convo).await, format!("/deploy {}", path_of("a")));
+        assert_eq!(written(&ws), [path_of("a")]);
     }
 
     /// Ctrl+G and `/edit` hand the draft over as plain text and take plain
@@ -1236,33 +1350,69 @@ mod tests {
             });
             let draft = format!("see {}", path_of("a"));
             assert_eq!(app.take_request(), Some(Request::Edit(draft.clone())));
-            assert_eq!(image_files(&ws), [""; 0]);
+            assert_eq!(written(&ws), [""; 0]);
 
             let edited = format!("{draft} please");
             app.set_composer(edited.clone());
             assert_eq!(app.composer.text, edited);
-            assert!(app.composer.label_ranges().is_empty());
+            assert_eq!(image_chips(&mut app), [""; 0]);
             app.on_term_event(k(KeyCode::Enter));
-            assert_eq!(received(&convo).await, (edited, vec![]));
-            assert_eq!(image_files(&ws), [path_of("a")]);
+            assert_eq!(received(&convo).await, edited);
+            assert_eq!(written(&ws), [path_of("a")]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_image_that_the_editor_took_out_leaves_no_file_until_undo() {
+        for undo in [false, true] {
+            let (mut app, convo, ws) = mk_live_ws();
+            typ(&mut app, "see ");
+            ctrl_v(&mut app, Ok(Some(png("a"))));
+            app.set_composer("no image".to_owned());
+            if undo {
+                app.on_term_event(ctrl('z'));
+                assert_eq!(image_chips(&mut app), ["[Image #1]"]);
+            }
+            app.on_term_event(k(KeyCode::Enter));
+            let (sent, files) = if undo {
+                (format!("see {}", path_of("a")), vec![path_of("a")])
+            } else {
+                ("no image".to_owned(), vec![])
+            };
+            assert_eq!(received(&convo).await, sent);
+            assert_eq!(written(&ws), files);
         }
     }
 
     #[tokio::test]
     async fn up_brings_a_sent_prompt_back_with_the_path_as_text() {
-        let files = tempfile::tempdir().unwrap();
-        let dropped = format!("{}/a.png", write_files(files.path()));
-        let (mut app, _convo, ws) = mk_live_ws();
+        let (mut app, convo, ws) = mk_live_ws();
+        let dropped = format!("{}/a.png", write_files(ws.path()));
         paste(&mut app, &dropped);
         typ(&mut app, " or ");
         ctrl_v(&mut app, Ok(Some(png("a"))));
         app.on_term_event(k(KeyCode::Enter));
-        app.op = Operation::Idle(None);
+        let sent = format!("{dropped} or {}", path_of("a"));
+        assert_eq!(received(&convo).await, sent);
+        stop(&mut app);
 
         app.on_term_event(k(KeyCode::Up));
-        assert_eq!(app.composer.text, format!("{dropped} or {}", path_of("a")));
-        assert!(app.composer.label_ranges().is_empty());
-        assert_eq!(image_files(&ws), [path_of("a")]);
+        assert_eq!(app.composer.text, sent);
+        assert_eq!(image_chips(&mut app), [""; 0]);
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(received_nth(&convo, 1).await, sent);
+        assert_eq!(written(&ws), [path_of("a")]);
+    }
+
+    /// A respawn can put the app on another session while a draft waits.
+    #[tokio::test]
+    async fn an_image_is_written_where_its_marker_says_after_the_session_changed() {
+        let (mut app, convo, ws) = mk_live_ws();
+        ctrl_v(&mut app, Ok(Some(png("a"))));
+        app.set_session_id("next-session-id".to_owned());
+        app.on_term_event(k(KeyCode::Enter));
+        assert_eq!(received(&convo).await, path_of("a"));
+        assert_eq!(written(&ws), [path_of("a")]);
     }
 
     #[tokio::test]
@@ -1276,11 +1426,7 @@ mod tests {
             typ(&mut app, "look");
             ctrl_v(&mut app, Ok(None));
             ctrl_v(&mut app, Err("no display".to_owned()));
-            assert!(matches!(
-                app.transcript.blocks(),
-                [Block::Banner, Block::Raw(none), Block::Raw(why)]
-                    if none == "· No image on the clipboard" && why == "· no display"
-            ));
+            assert_eq!(notes(&app), ["· No image on the clipboard", "· no display"]);
             assert_eq!(app.composer.text, "look");
         }
     }
