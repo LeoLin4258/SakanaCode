@@ -4,6 +4,8 @@
 //! [`Composer`](super::composer::Composer), and slash lines run through the
 //! `slash` module.
 
+use std::path::Path;
+
 use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use sakanacode_core::session::client::UserInputOptions;
 use sakanacode_core::transcript::new_session_id;
@@ -291,7 +293,6 @@ impl App {
             self.composer.paste(text);
             return;
         }
-        let policy = policy_for(self.mode, &self.cwd, self.allow_network);
         let mut images = Vec::new();
         for (at, file) in files {
             let image = match AgentImage::read(&file) {
@@ -302,10 +303,7 @@ impl App {
                     return;
                 }
             };
-            // The path alone is judged. The agent's tool also refuses a
-            // symlink that leads out of what it may read, and such a one gets
-            // no copy here.
-            let readable = policy.check_read(&file);
+            let readable = self.agent_may_read(&file);
             let copy = (!readable).then(|| SessionImage::new(&self.session_id, image));
             images.push((at, copy));
         }
@@ -317,6 +315,24 @@ impl App {
             })
             .collect();
         self.composer.paste_images(text, &images);
+    }
+
+    /// Whether the permission mode lets the agent read `file`, an absolute path
+    /// without `..`.
+    ///
+    /// This can be `false` for a file that the agent may read, such as one in a
+    /// home folder that is itself a symlink.
+    fn agent_may_read(&self, file: &Path) -> bool {
+        let allows = |cwd: &Path, file: &Path| {
+            policy_for(self.mode, cwd, self.allow_network).check_read(file)
+        };
+        // A symlink can lead out of what the agent may read. So its tool judges
+        // the path, and then the file behind it against the real workspace.
+        let real = self.cwd.canonicalize().and_then(|cwd| {
+            let file = file.canonicalize()?;
+            Ok(allows(&cwd, &file))
+        });
+        allows(&self.cwd, file) && real.unwrap_or(false)
     }
 
     /// Take what a read of the clipboard found: an image that the agent can
@@ -575,7 +591,6 @@ mod tests {
     use crate::cli::PermissionMode;
     use sakanacode_core::session::client::Conversation;
     use sakanacode_core::transcript::{self, Record};
-    use std::path::Path;
 
     #[tokio::test]
     async fn typing_builds_buffer_and_moves_cursor() {
@@ -1312,6 +1327,37 @@ mod tests {
                     assert_eq!(received(&convo).await, pasted);
                     assert_eq!(written(&ws), [""; 0]);
                 }
+            }
+        }
+    }
+
+    /// The agent's tool judges the file behind a link too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_image_behind_a_link_that_leads_out_is_sent_as_the_path_of_a_copy() {
+        for (link, named, leads_out) in [
+            ("OUTSIDE", "link/a.png", true),
+            ("OUTSIDE/a.png", "link", true),
+            ("INSIDE", "link/a.png", false),
+            ("INSIDE/a.png", "link", false),
+        ] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let (outside, _folder) = outside(&app);
+            let inside = write_files(ws.path());
+            let target = link.replace("OUTSIDE", &outside).replace("INSIDE", &inside);
+            std::os::unix::fs::symlink(target, ws.path().join("link")).unwrap();
+
+            let pasted = format!("{inside}/{named}");
+            paste(&mut app, &pasted);
+            assert_eq!(app.composer.text, "[Image #1]", "{link}");
+            app.on_term_event(k(KeyCode::Enter));
+            if leads_out {
+                assert_eq!(received(&convo).await, path_of("a"), "{link}");
+                let copy = std::fs::read(ws.path().join(path_of("a")));
+                assert_eq!(copy.unwrap(), png("a"));
+            } else {
+                assert_eq!(received(&convo).await, pasted, "{link}");
+                assert_eq!(written(&ws), [""; 0]);
             }
         }
     }
