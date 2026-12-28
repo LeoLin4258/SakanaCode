@@ -66,10 +66,11 @@ pub fn save(cwd: &Path, images: &[&SessionImage]) -> Result<()> {
     let saved = images.iter().try_for_each(|image| {
         let file = cwd.join(&image.path);
         let bytes = image.image.bytes();
-        let before = fs::read(&file);
-        if before.as_ref().is_ok_and(|there| *there == bytes) {
+        if fs::read(&file).is_ok_and(|there| there == bytes) {
             return Ok(());
         }
+        // The read follows a link, so it does not find one that leads nowhere.
+        let before = fs::symlink_metadata(&file);
         write_whole(&file, bytes).with_context(|| format!("write {}", image.path))?;
         if before.is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
             added.push(file);
@@ -247,6 +248,22 @@ mod tests {
             let names = fs::read_dir(folder.parent().unwrap()).unwrap();
             assert_eq!(names.count(), 3, "no file of a write is left");
         }
+    }
+
+    /// The image takes the place of the link, and an earlier message may name
+    /// that path.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_leaves_a_path_that_was_a_dangling_link() {
+        let ws = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|tag| image(fixture::png(tag)));
+        let link = ws.path().join(a.path());
+        fs::create_dir_all(ws.path().join(b.path())).unwrap();
+        std::os::unix::fs::symlink("nowhere", &link).unwrap();
+
+        assert!(save(ws.path(), &[&a, &b]).is_err());
+        assert!(fs::symlink_metadata(&link).is_ok(), "the path is gone");
+        assert_eq!(fs::read(&link).unwrap(), fixture::png("a"));
     }
 
     /// Only a file is taken for the copy that an earlier message got.
