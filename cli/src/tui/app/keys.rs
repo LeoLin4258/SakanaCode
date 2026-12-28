@@ -86,11 +86,13 @@ fn control_key(key: KeyEvent) -> KeyEvent {
 ///
 /// A `file` that is not in that folder comes back as it is.
 fn by_name_of_home(file: PathBuf, home: &Path) -> PathBuf {
-    let named = home.canonicalize().ok().and_then(|real| {
-        let below = file.strip_prefix(real).ok()?;
-        Some(home.join(below))
-    });
-    named.unwrap_or(file)
+    let Ok(real) = home.canonicalize() else {
+        return file;
+    };
+    match file.strip_prefix(real) {
+        Ok(below) => home.join(below),
+        Err(_) => file,
+    }
 }
 
 impl App {

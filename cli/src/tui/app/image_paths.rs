@@ -65,8 +65,11 @@ fn is_few_paths(text: &str) -> bool {
             .filter(|paths| paths.iter().all(is_absolute))
             .map(Vec::len)
             .max();
-        count += most.unwrap_or(0);
-        most.is_some() && count <= MAX_PATHS
+        let Some(most) = most else {
+            return false;
+        };
+        count += most;
+        count <= MAX_PATHS
     })
 }
 
