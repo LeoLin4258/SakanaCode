@@ -652,7 +652,12 @@ impl Embedded {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+    use std::path::Path;
+
     use super::*;
+    use crate::agent::UiKind;
+    use crate::middleware::POINT_TOOL_BEFORE_EXECUTE;
     use crate::wasm_runtime::ManifestLoadError;
 
     const VALID: &str = r#"
@@ -677,6 +682,108 @@ max_output_bytes = 65536
 [parameters]
 message = "hello"
 "#;
+
+    /// A module whose hook runs `BODY` and then answers without an action.
+    const MODULE: &str = r#"
+(component
+  (import "sakanacode:middleware/host@0.1.0" (instance $host
+    (export "set-state" (func (param "value-json" string)))
+    (export "simple-call-llm"
+      (func (param "system-prompt" string) (param "user-message" string) (result string)))))
+  (core module $libc
+    (memory (export "memory") 1)
+    (global $next (mut i32) (i32.const 1024))
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (global.set $next (i32.add (global.get $next) (local.get 3)))
+      (i32.sub (global.get $next) (local.get 3))))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "memory" (core memory $memory))
+  (alias core export $libc "realloc" (core func $realloc))
+  (core func $set_state (canon lower (func $host "set-state") (memory $memory)))
+  (core func $ask
+    (canon lower (func $host "simple-call-llm") (memory $memory) (realloc $realloc)))
+  (core module $main
+    (import "env" "memory" (memory 1))
+    (import "env" "set-state" (func $set_state (param i32 i32)))
+    (import "env" "ask" (func $ask (param i32 i32 i32 i32 i32)))
+    (data (i32.const 16) "null")
+    (data (i32.const 32) "{\"actions\":[],\"commands\":[]}")
+    (func (export "answer") (param i32 i32) (result i32)
+      BODY
+      (i32.store (i32.const 0) (i32.const 32))
+      (i32.store (i32.const 4) (i32.const 28))
+      (i32.const 0)))
+  (core instance $main (instantiate $main (with "env" (instance
+    (export "memory" (memory $memory))
+    (export "set-state" (func $set_state))
+    (export "ask" (func $ask))))))
+  (func (export "handle") (param "event-json" string) (result string)
+    (canon lift (core func $main "answer") (memory $memory) (realloc $realloc)))
+  (func (export "slash-commands") (param "context-json" string) (result string)
+    (canon lift (core func $main "answer") (memory $memory) (realloc $realloc))))
+"#;
+
+    /// Load [`MODULE`] with `body` as its hook.
+    fn load_module(body: &str, timeout_ms: u64) -> Impl {
+        let mut manifest = WasmMiddlewareManifest::from_toml_str(VALID).unwrap();
+        manifest.header_mut().limits.timeout_ms = Some(timeout_ms);
+        Impl::embedded(manifest, MODULE.replace("BODY", body).as_bytes()).unwrap()
+    }
+
+    /// Call `invoke_one` of `module` once with a minimal turn context.
+    async fn invoke(module: &Impl, client: LlmClient, state: &mut MiddlewareState) {
+        let turn = MiddlewareTurnContext {
+            client: Cow::Owned(client),
+            roots: Cow::Borrowed(&[]),
+            session_id: "session",
+            turn_id: "turn",
+            cwd: Path::new("."),
+            is_subagent: false,
+            ui_kind: &UiKind::Cli,
+            compaction_count: 0,
+            session_title: String::new(),
+            cancel: CancellationToken::new(),
+        };
+        let payload =
+            MiddlewareEventPayload::tool_before_execute("bash".into(), "{}".into(), vec![], None);
+        let mut audit = MiddlewarePointAudit::new(POINT_TOOL_BEFORE_EXECUTE);
+        module
+            .invoke_one(POINT_TOOL_BEFORE_EXECUTE, &turn, payload, state, &mut audit)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_hook_dropped_during_a_call_keeps_the_saved_state() {
+        let module = load_module(
+            "(call $ask (i32.const 16) (i32.const 4) (i32.const 16) (i32.const 4) (i32.const 64))",
+            60_000,
+        );
+        let saved =
+            MiddlewareState::from([(module.id().to_owned(), serde_json::json!({"count": 1}))]);
+        let mut state = saved.clone();
+        // This listener stands in for a model that never answers.
+        let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", model.local_addr().unwrap());
+        let client = LlmClient::new_http(base_url, "test-key", "test-model");
+
+        tokio::select! {
+            () = invoke(&module, client, &mut state) => panic!("the hook did not wait"),
+            connection = model.accept() => { connection.unwrap(); }
+        }
+
+        assert_eq!(state, saved);
+    }
+
+    #[tokio::test]
+    async fn a_hook_that_sets_null_removes_its_saved_state() {
+        let module = load_module("(call $set_state (i32.const 16) (i32.const 4))", 60_000);
+        let mut state =
+            MiddlewareState::from([(module.id().to_owned(), serde_json::json!({"count": 1}))]);
+
+        invoke(&module, LlmClient::new_null(), &mut state).await;
+
+        assert_eq!(state, MiddlewareState::new());
+    }
 
     #[test]
     fn parameter_overrides_merge_over_manifest_defaults() {
