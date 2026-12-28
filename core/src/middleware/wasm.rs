@@ -660,6 +660,7 @@ impl Embedded {
 mod tests {
     use std::borrow::Cow;
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::agent::UiKind;
@@ -789,6 +790,67 @@ message = "hello"
         invoke(&module, LlmClient::new_null(), &mut state).await;
 
         assert_eq!(state, MiddlewareState::new());
+    }
+
+    #[tokio::test]
+    async fn a_computing_hook_does_not_block_its_task() {
+        let module = load_module("(loop $forever (br $forever))", 10_000);
+        let mut state = MiddlewareState::new();
+
+        // The second branch is always ready, so it is taken as soon as the
+        // hook gives the task back.
+        tokio::select! {
+            biased;
+            () = invoke(&module, LlmClient::new_null(), &mut state) => {
+                panic!("the hook blocked its task until its time limit")
+            }
+            () = std::future::ready(()) => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn an_endless_hook_ends_at_its_time_limit() {
+        let module = load_module("(loop $forever (br $forever))", 50);
+        let state = Arc::new(Mutex::new(Value::Null));
+        let cancel = CancellationToken::new();
+
+        let result = module
+            .invoke_impl(&LlmClient::new_null(), &cancel, &[], "{}", state)
+            .await;
+
+        assert!(
+            matches!(result, Err(InvokeError::Timeout { timeout_ms: 50 })),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hooks_that_compute_in_one_task_do_not_share_a_time_limit() {
+        let module = load_module("(loop $forever (br $forever))", 100);
+        let client = LlmClient::new_null();
+        let cancel = CancellationToken::new();
+        let start = Instant::now();
+
+        let results = futures::future::join_all((0..10).map(|_| {
+            let state = Arc::new(Mutex::new(Value::Null));
+            module.invoke_impl(&client, &cancel, &[], "{}", state)
+        }))
+        .await;
+
+        // Each hook has to use up its own limit of ten epoch ticks. Together
+        // that is at least 99 whole ticks, and a tick is never shorter than
+        // 10 ms. So the bound holds on a machine of any speed.
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(900),
+            "ten hooks ended after {elapsed:?}"
+        );
+        for result in results {
+            assert!(
+                matches!(result, Err(InvokeError::Timeout { timeout_ms: 100 })),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]
