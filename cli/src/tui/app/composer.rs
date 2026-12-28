@@ -841,13 +841,16 @@ mod tests {
         let mut c = at("|");
         c.paste(&big);
         c.paste_clipboard_image("one.png");
-        c.paste_image_paths("/two.png", &[0..8]);
+        c.paste_image_paths("/two.png /three.png", &[0..8, 9..19]);
         c.paste(&big);
         assert_eq!(
             c.text,
-            "[Pasted text #1 1001 chars][Image #1][Image #2][Pasted text #2 1001 chars]"
+            "[Pasted text #1 1001 chars][Image #1][Image #2] [Image #3][Pasted text #2 1001 chars]"
         );
-        assert_eq!(c.expanded(), format!("{big} one.png /two.png{big}"));
+        assert_eq!(
+            c.expanded(),
+            format!("{big} one.png /two.png /three.png{big}")
+        );
     }
 
     #[test]
