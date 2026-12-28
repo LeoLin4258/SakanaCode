@@ -103,12 +103,10 @@ fn write_whole(file: &Path, bytes: &[u8]) -> Result<()> {
     Ok(written?)
 }
 
-/// Give `text`, copied from a message of another session in the workspace
-/// `cwd`, its own copies of the images it names, in the session `id`, and point
-/// it at them.
+/// Give the `text` of a forked message its own copies of the images it names.
 ///
-/// The images can be those of any session: a prompt that `Up` brings back in a
-/// later session names the file of the earlier one.
+/// The images can be those of any session in the workspace `cwd`. The copies
+/// go to the session `id`, and `text` names them instead.
 ///
 /// # Errors
 ///
@@ -118,9 +116,9 @@ pub fn fork(cwd: &Path, id: &str, text: &mut String) -> Result<()> {
     let to = dir(id);
     for from in dirs_named_in(text) {
         let folder = cwd.join(&from);
-        // Without its files there is nothing to point the text at. A symlink is
-        // not followed: a repository can bring one that leads to private files,
-        // and a text that names them.
+        // Without its files there is nothing to point the text at. A symlink in
+        // its place is not followed: a repository can bring one that leads to
+        // private files, and a text that names them.
         if !fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
             continue;
         }

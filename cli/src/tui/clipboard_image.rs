@@ -469,7 +469,7 @@ mod tests {
         let start = Instant::now();
         let status = command.spawn().unwrap().wait().unwrap();
         assert_eq!(status.signal(), Some(libc::SIGALRM), "{status}");
-        // Until then the CLI stops the program itself, and says so.
+        // The CLI has this long to stop the program itself and say so.
         assert!(start.elapsed() >= SHORT + Duration::from_secs(1));
     }
 

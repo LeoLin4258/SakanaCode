@@ -599,8 +599,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cwd);
     }
 
-    /// A repository can bring a link that leads to private files, and a text
-    /// that names them.
     #[cfg(unix)]
     #[test]
     fn a_fork_copies_nothing_from_behind_a_link() {

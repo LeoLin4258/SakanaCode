@@ -1361,7 +1361,6 @@ mod tests {
         }
     }
 
-    /// The agent's tool judges the file behind a link too.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_image_behind_a_link_that_leads_out_is_sent_as_the_path_of_a_copy() {
@@ -1699,7 +1698,6 @@ mod tests {
         }
     }
 
-    /// An empty paste ends a run of typing, like any other paste.
     #[tokio::test]
     async fn undo_after_an_empty_paste_keeps_what_was_typed_before_it() {
         for (clipboard, steps) in [
