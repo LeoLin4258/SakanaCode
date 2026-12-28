@@ -17,7 +17,8 @@ const MAX_PATHS: usize = 10;
 /// The longest text, in bytes, that is searched for paths.
 ///
 /// It has room for [`MAX_PATHS`] of the longest paths that Linux opens, each
-/// 4096 bytes with what separates it from the next.
+/// 4096 bytes with the one byte that separates it from the next. Quotes and
+/// escapes take part of that room.
 // Megabytes of blank space around a path would make every frame slow.
 const MAX_BYTES: usize = MAX_PATHS * 4096;
 
@@ -53,7 +54,6 @@ fn find_by(text: &str, is_image: impl Fn(&Path) -> bool) -> Vec<(Range<usize>, P
         let left = MAX_PATHS - images.len();
         let named = readings(line, !cfg!(windows))
             .into_iter()
-            // Counted before any of its files is opened.
             .filter(|paths| paths.len() <= left)
             .find_map(|paths| {
                 let named = paths.into_iter().map(|path| image(path, &is_image));
