@@ -4,6 +4,7 @@
 //!   resume [ID]        → reopen a past session; no id opens the picker.
 //!                        `--fork` opens a copy of it instead.
 //!   exec [PROMPT] / -p → one headless turn; prompt from stdin when piped.
+//!   acp                → serve the Agent Client Protocol on stdio.
 //!   login [--manual]   → store an API key on this machine.
 //!   logout             → remove the stored API key.
 //!   module list|check  → inspect middleware / validate Wasm (middleware + engine).
@@ -17,6 +18,7 @@
 //!   --engine <engine>  → agent loop: `builtin` or a wasm engine manifest,
 //!                        imported exactly like the GUI's engine selector.
 
+mod acp;
 mod agent_image;
 mod cli;
 mod doctor;
@@ -26,11 +28,14 @@ mod licenses;
 mod logger;
 mod module;
 mod pathutils;
+mod pragma;
 mod prefs;
 mod promotion_credit;
 mod session_images;
 mod sessions;
 mod spawn;
+mod textutils;
+mod tool_summary;
 mod tui;
 mod update;
 mod web_search;
@@ -68,7 +73,10 @@ fn main() -> Result<()> {
 }
 
 async fn run(args: Cli) -> Result<()> {
-    providers::check()?;
+    let exec = args.prompt.is_some() || matches!(args.command, Some(Command::Exec { .. }));
+    let json_exec = exec && args.json;
+    let fail = |error| headless::fail(error, json_exec);
+    providers::check().map_err(fail)?;
 
     // Web search is on unless the flag or `[runtime.client] web_search =
     // false` in the user config turns it off.
@@ -113,12 +121,10 @@ async fn run(args: Cli) -> Result<()> {
         }),
         None => args.command,
     };
-    let cwd = working_dir(args.cwd.as_deref()).map_err(|e| match command {
-        Some(Command::Exec { .. }) => headless::fail(e, args.json),
-        _ => e,
-    })?;
+    let cwd = working_dir(args.cwd.as_deref()).map_err(fail)?;
 
     match command {
+        Some(Command::Acp) => acp::run(client).await,
         Some(Command::Exec { prompt }) => {
             headless::run(
                 cwd,
