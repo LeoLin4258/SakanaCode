@@ -53,27 +53,31 @@ fn dir(session_id: &str) -> String {
     format!("{}/{session_id}{DIR_SUFFIX}", sessions.display())
 }
 
-/// Write the files of `images` in the workspace `cwd`, all or none.
+/// Write the files of `images` in the workspace `cwd`.
 ///
 /// A file that already holds its image stays as it is.
 ///
 /// # Errors
 ///
-/// When a file cannot be written. Those that this call wrote are gone again.
+/// When a file cannot be written. The files that this call added are gone
+/// again, and those that were there before stay.
 pub fn save(cwd: &Path, images: &[&SessionImage]) -> Result<()> {
-    let mut written = Vec::new();
+    let mut added = Vec::new();
     let saved = images.iter().try_for_each(|image| {
         let file = cwd.join(&image.path);
         let bytes = image.image.bytes();
-        if fs::read(&file).is_ok_and(|there| there == bytes) {
+        let before = fs::read(&file);
+        if before.as_ref().is_ok_and(|there| *there == bytes) {
             return Ok(());
         }
         write_whole(&file, bytes).with_context(|| format!("write {}", image.path))?;
-        written.push(file);
+        if before.is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            added.push(file);
+        }
         Ok(())
     });
     if saved.is_err() {
-        for file in &written {
+        for file in &added {
             let _ = fs::remove_file(file);
         }
         // The folder goes only when nothing else is in it.
@@ -207,22 +211,27 @@ mod tests {
     }
 
     /// An earlier message may name a file that is there already, so it stays
-    /// when a later image cannot be written.
+    /// when a later image cannot be written, also when its bytes were changed.
     #[test]
     fn a_failed_save_leaves_the_files_that_were_there_before() {
-        let ws = tempfile::tempdir().unwrap();
         let [a, b, c] = ["a", "b", "c"].map(|tag| image(fixture::png(tag)));
-        save(ws.path(), &[&a]).unwrap();
-        fs::create_dir(ws.path().join(c.path())).unwrap();
-        assert!(save(ws.path(), &[&a, &b, &c]).is_err());
-        assert!(ws.path().join(a.path()).is_file());
-        assert!(!ws.path().join(b.path()).exists());
+        for changed in [false, true] {
+            let ws = tempfile::tempdir().unwrap();
+            save(ws.path(), &[&a]).unwrap();
+            if changed {
+                fs::write(ws.path().join(a.path()), "changed").unwrap();
+            }
+            fs::create_dir(ws.path().join(c.path())).unwrap();
+            assert!(save(ws.path(), &[&a, &b, &c]).is_err());
+            assert!(ws.path().join(a.path()).is_file(), "changed: {changed}");
+            assert!(!ws.path().join(b.path()).exists());
 
-        fs::remove_dir(ws.path().join(c.path())).unwrap();
-        save(ws.path(), &[&a, &b, &c]).unwrap();
-        let folder = ws.path().join(a.path());
-        let names = fs::read_dir(folder.parent().unwrap()).unwrap();
-        assert_eq!(names.count(), 3, "no file of a write is left");
+            fs::remove_dir(ws.path().join(c.path())).unwrap();
+            save(ws.path(), &[&a, &b, &c]).unwrap();
+            let folder = ws.path().join(a.path());
+            let names = fs::read_dir(folder.parent().unwrap()).unwrap();
+            assert_eq!(names.count(), 3, "no file of a write is left");
+        }
     }
 
     #[cfg(unix)]
