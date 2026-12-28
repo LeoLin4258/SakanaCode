@@ -111,6 +111,8 @@ impl App {
         // Only the Esc that confirms a clear reads this; every key disarms.
         let clear_armed = std::mem::take(&mut self.clear_armed);
         self.transient_note = None;
+        // Here rather than in the edits: a key that edits nothing ends it too.
+        self.composer.end_fresh_paste();
 
         // The Ctrl+O view owns the keyboard, history walk included.
         if self.tool_view.is_some() {
