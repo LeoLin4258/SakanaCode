@@ -28,7 +28,7 @@ const PASTE_BLOCK_LINES: usize = 10;
 enum Pasted {
     /// A large text.
     Text(String),
-    /// The path of an image, written as it is sent.
+    /// The path that a message gives for a clipboard image.
     Image(String),
 }
 
@@ -243,21 +243,11 @@ impl Composer {
         self.coalescing = false;
     }
 
-    /// Insert pasted text that holds images, as its own undo step.
-    ///
-    /// Each of `images` is a range of `text`, in order, and the path of the
-    /// image there. An `[Image #N]` label that stands for the path goes in for
-    /// the range, and the rest of `text` goes in as it is.
-    pub fn paste_images(&mut self, text: &str, images: &[(Range<usize>, String)]) {
+    /// Insert an `[Image #N]` label that stands for `path`, as its own undo step.
+    pub fn paste_image(&mut self, path: &str) {
         self.coalescing = false;
-        let mut at = 0;
-        for (range, path) in images {
-            self.insert(&text[at..range.start]);
-            let number = self.count(|paste| matches!(paste, Pasted::Image(_))) + 1;
-            self.insert_label(format!("[Image #{number}]"), Pasted::Image(path.clone()));
-            at = range.end;
-        }
-        self.insert(&text[at..]);
+        let number = self.count(|paste| matches!(paste, Pasted::Image(_))) + 1;
+        self.insert_label(format!("[Image #{number}]"), Pasted::Image(path.to_owned()));
         self.coalescing = false;
     }
 
@@ -821,19 +811,14 @@ mod tests {
         assert_eq!(shown(&c), "see | end");
     }
 
-    /// Paste an image whose label stands for `path`, with no text around it.
-    fn paste_image(c: &mut Composer, path: &str) {
-        c.paste_images("", &[(0..0, path.to_owned())]);
-    }
-
     #[test]
     fn images_and_text_pastes_are_numbered_apart() {
         let big = "x".repeat(PASTE_BLOCK_CHARS + 1);
         let mut c = at("|");
         c.paste(&big);
-        paste_image(&mut c, "/a.png");
+        c.paste_image("/a.png");
         c.paste(&big);
-        paste_image(&mut c, "/b.png");
+        c.paste_image("/b.png");
         assert_eq!(
             c.text,
             "[Pasted text #1 1001 chars][Image #1][Pasted text #2 1001 chars][Image #2]"
@@ -841,19 +826,8 @@ mod tests {
         assert_eq!(c.expanded(), format!("{big} /a.png {big} /b.png"));
 
         c.clear_submitted();
-        paste_image(&mut c, "/c.png");
+        c.paste_image("/c.png");
         assert_eq!(c.text, "[Image #1]");
-    }
-
-    #[test]
-    fn a_paste_of_two_images_keeps_the_text_around_them_and_is_one_undo_step() {
-        let mut c = at("see |");
-        let images = [(1..7, "/a.png".to_owned()), (9..19, "b.png".to_owned())];
-        c.paste_images(" /a.png\t\n'/b c.png' ", &images);
-        assert_eq!(shown(&c), "see  [Image #1]\t\n[Image #2] |");
-        assert_eq!(c.expanded(), "see  /a.png\t\nb.png ");
-        assert!(c.undo());
-        assert_eq!(shown(&c), "see |");
     }
 
     /// `|` stands for the image.
@@ -870,7 +844,7 @@ mod tests {
             ("見て\u{3000}|", "見て\u{3000}/a.png"),
         ] {
             let mut c = at(draft);
-            paste_image(&mut c, "/a.png");
+            c.paste_image("/a.png");
             assert_eq!(c.text, draft.replace('|', "[Image #1]"));
             assert_eq!(c.expanded(), sent);
         }
@@ -879,10 +853,10 @@ mod tests {
         let lines = "line\n".repeat(PASTE_BLOCK_LINES + 1);
         let word = "x".repeat(PASTE_BLOCK_CHARS + 1);
         let mut c = at("a|b");
-        paste_image(&mut c, "/a.png");
+        c.paste_image("/a.png");
         c.paste(&lines);
-        paste_image(&mut c, "/b.png");
-        paste_image(&mut c, "/c.png");
+        c.paste_image("/b.png");
+        c.paste_image("/c.png");
         c.paste(&word);
         assert_eq!(
             c.expanded(),
@@ -984,7 +958,7 @@ mod tests {
             let mut c = Composer::new();
             let mut model = Model::default();
             for step in 0..STEPS {
-                match random(16) {
+                match random(15) {
                     0..=3 => {
                         let typed = ['a', '画', ' ', '\n', '[', '\u{3000}'][random(6)];
                         c.insert(&typed.to_string());
@@ -1002,42 +976,35 @@ mod tests {
                         model.put(vec![Piece::Label(large, false)], false);
                     }
                     6 => {
-                        paste_image(&mut c, "e.png");
+                        c.paste_image("e.png");
                         model.put(vec![Piece::Label("e.png".to_owned(), true)], false);
                     }
-                    7 => {
-                        let (f, g) = (format!("/{step} f.png"), "g.png".to_owned());
-                        c.paste_images("F \nG ", &[(0..1, f.clone()), (3..4, g.clone())]);
-                        let [f, g] = [f, g].map(|path| Piece::Label(path, true));
-                        let [space, newline] = [' ', '\n'].map(Piece::Char);
-                        model.put(vec![f, space.clone(), newline, g, space], false);
-                    }
                     // At an edge these two do nothing, so typing goes on.
-                    8 | 9 => {
+                    7 | 8 => {
                         c.move_left();
                         if model.cursor > 0 {
                             model.go(model.cursor - 1);
                         }
                     }
-                    10 => {
+                    9 => {
                         c.move_right();
                         if model.cursor < model.pieces.len() {
                             model.go(model.cursor + 1);
                         }
                     }
-                    11 => {
+                    10 => {
                         c.home();
                         model.go(model.line().start);
                     }
-                    12 => {
+                    11 => {
                         c.backspace();
                         model.delete(model.cursor.saturating_sub(1)..model.cursor);
                     }
-                    13 => {
+                    12 => {
                         c.delete_forward();
                         model.delete(model.cursor..model.pieces.len().min(model.cursor + 1));
                     }
-                    14 => {
+                    13 => {
                         if random(2) == 0 {
                             c.kill_to_line_start();
                             model.delete(model.line().start..model.cursor);
