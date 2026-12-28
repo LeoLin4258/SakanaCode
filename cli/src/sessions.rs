@@ -142,7 +142,6 @@ pub fn fork_session(store: &SessionStore, cwd: &Path, source_id: &str) -> Result
     history.push(Record::queue(std::iter::empty::<&UserInputPayload>()));
     let id = transcript::new_session_id();
     let copied = (|| -> Result<()> {
-        session_images::fork(cwd, source_id, &id)?;
         for record in &mut history {
             // A resume rebuilds its history from the latest compaction, so
             // the messages kept there point at the copies too.
@@ -154,7 +153,7 @@ pub fn fork_session(store: &SessionStore, cwd: &Path, source_id: &str) -> Result
             for message in messages {
                 attachments::fork(cwd, source_id, cwd, &id, message)?;
                 if let Some(text) = &mut message.content {
-                    *text = session_images::fork_paths(text, source_id, &id);
+                    session_images::fork(cwd, source_id, &id, text)?;
                 }
             }
         }
@@ -497,7 +496,7 @@ mod tests {
     }
 
     /// A pasted image is named in the text alone. The fork gets a copy and
-    /// names it, so the source can go.
+    /// names it, so the source can go. Nothing else in the folder is copied.
     #[test]
     fn a_fork_names_its_own_copy_of_a_pasted_image() {
         let cwd = tmp_dir("fork_images");
@@ -507,6 +506,10 @@ mod tests {
         let image = crate::agent_image::AgentImage::new(png.clone()).unwrap();
         let image = session_images::SessionImage::new(source, image);
         session_images::save(&cwd, &[&image]).unwrap();
+        let folder = cwd.join(image.path()).parent().unwrap().to_owned();
+        std::fs::write(folder.join("0123456789abcdef.png"), "in no message").unwrap();
+        std::fs::write(folder.join("0123456789abcdef.1.partial"), "cut off").unwrap();
+        std::fs::create_dir(folder.join("folder")).unwrap();
         let text = format!("what is {}", image.path());
         let lines = [message("user", &text), fixture::compaction(&text)];
         fixture::write(&cwd, source, &lines);
@@ -528,6 +531,8 @@ mod tests {
         for text in texts {
             let path = text.strip_prefix("what is ").unwrap();
             assert_eq!(std::fs::read(cwd.join(path)).unwrap(), png);
+            let folder = cwd.join(path).parent().unwrap().to_owned();
+            assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
         }
 
         let _ = std::fs::remove_dir_all(&cwd);

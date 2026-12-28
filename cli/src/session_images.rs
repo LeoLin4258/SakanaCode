@@ -7,7 +7,7 @@
 //! holds after the session is relocated.
 
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -99,28 +99,88 @@ fn write_whole(file: &Path, bytes: &[u8]) -> Result<()> {
     Ok(written?)
 }
 
-/// Copy the images of the session `source_id` in the workspace `cwd` to the
-/// session `id`.
+/// Give `text`, copied from a message of the session `source_id` in the
+/// workspace `cwd`, its own copies of the images it names, in the session
+/// `id`, and point it at them.
 ///
 /// # Errors
 ///
-/// When the images are there but cannot be copied.
-pub fn fork(cwd: &Path, source_id: &str, id: &str) -> Result<()> {
-    let (source, target) = (cwd.join(dir(source_id)), cwd.join(dir(id)));
-    if !source.exists() {
+/// When an image is there but cannot be copied.
+pub fn fork(cwd: &Path, source_id: &str, id: &str, text: &mut String) -> Result<()> {
+    let (from, to) = (dir(source_id), dir(id));
+    if !text.contains(&from) {
         return Ok(());
     }
-    fs::create_dir_all(&target)?;
-    for entry in fs::read_dir(&source)? {
-        let entry = entry?;
-        fs::copy(entry.path(), target.join(entry.file_name()))
-            .with_context(|| format!("copy {}", entry.path().display()))?;
+    let images = match fs::read_dir(cwd.join(&from)) {
+        Ok(images) => images,
+        // The text names nothing in the source either.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("read {from}")),
+    };
+    // Each file is looked for in the text, since nothing in a sentence says
+    // where a path ends. What else is in the folder, such as the file of a
+    // write that was cut off, stays behind.
+    for image in images {
+        let image = image?;
+        let name = image.file_name();
+        let is_named = |name: &str| text.contains(&format!("{from}/{name}"));
+        if name.to_str().is_some_and(is_named) && image.file_type()?.is_file() {
+            fs::create_dir_all(cwd.join(&to))?;
+            fs::copy(image.path(), cwd.join(&to).join(&name))
+                .with_context(|| format!("copy {}", image.path().display()))?;
+        }
     }
+    *text = text.replace(&format!("{from}/"), &format!("{to}/"));
     Ok(())
 }
 
-/// `text` with the paths into the images of `source_id` pointed at the copies
-/// that [`fork`] made for `id`.
-pub fn fork_paths(text: &str, source_id: &str, id: &str) -> String {
-    text.replace(&dir(source_id), &dir(id))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_image::fixture;
+
+    /// `bytes` as an image of the session `s`.
+    fn image(bytes: Vec<u8>) -> SessionImage {
+        SessionImage::new("s", AgentImage::new(bytes).unwrap())
+    }
+
+    #[test]
+    fn a_path_is_told_by_the_session_and_the_content() {
+        for (bytes, extension) in [
+            (fixture::png("a"), "png"),
+            (fixture::jpeg(), "jpg"),
+            (fixture::webp(), "webp"),
+        ] {
+            let path = image(bytes.clone()).path().to_owned();
+            let name = path.strip_prefix(".sakana/sessions/s.images/");
+            let name = name.unwrap().strip_suffix(extension).unwrap();
+            let digits = name.strip_suffix('.').unwrap();
+            assert!(digits.len() == 16 && digits.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert_eq!(image(bytes).path(), path);
+        }
+        assert_ne!(
+            image(fixture::png("a")).path(),
+            image(fixture::png("b")).path()
+        );
+    }
+
+    /// An earlier message may name a file that is there already, so it stays
+    /// when a later image cannot be written.
+    #[test]
+    fn a_failed_save_leaves_the_files_that_were_there_before() {
+        let ws = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a", "b", "c"].map(|tag| image(fixture::png(tag)));
+        save(ws.path(), &[&a]).unwrap();
+        // A folder where the last file goes.
+        fs::create_dir(ws.path().join(c.path())).unwrap();
+        assert!(save(ws.path(), &[&a, &b, &c]).is_err());
+        assert!(ws.path().join(a.path()).is_file());
+        assert!(!ws.path().join(b.path()).exists());
+
+        fs::remove_dir(ws.path().join(c.path())).unwrap();
+        save(ws.path(), &[&a, &b, &c]).unwrap();
+        let folder = ws.path().join(a.path());
+        let names = fs::read_dir(folder.parent().unwrap()).unwrap();
+        assert_eq!(names.count(), 3, "no file of a write is left");
+    }
 }
