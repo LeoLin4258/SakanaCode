@@ -1054,7 +1054,7 @@ mod tests {
             "---\nname: demo\ndescription: A demo skill.\n---\nbody",
         )
         .unwrap();
-        let state = AgentState::new(LlmClient::new_null(), cwd.path());
+        let state = Arc::new(AgentState::new(LlmClient::new_null(), cwd.path()));
 
         state.initialize().await;
 
