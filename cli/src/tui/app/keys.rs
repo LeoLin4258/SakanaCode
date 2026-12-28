@@ -193,8 +193,8 @@ impl App {
             KeyCode::Char('v') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.request = Some(Request::PasteImage { quiet: false })
             }
-            // Cmd+V on macOS. Ghostty 1.3.1 and later pass it on when the
-            // clipboard holds an image and no text.
+            // Cmd+V on macOS. Ghostty 1.3.1 passes it on when the clipboard
+            // holds an image and no text.
             KeyCode::Char('v')
                 if key.modifiers.contains(KeyModifiers::SUPER)
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
