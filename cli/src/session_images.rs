@@ -36,7 +36,7 @@ impl SessionImage {
     pub fn new(session_id: &str, image: AgentImage) -> Self {
         let name = &image.sha256()[..NAME_DIGITS];
         Self {
-            path: format!("{}/{name}.{}", dir(session_id), image.extension()),
+            path: format!("{}/{name}.png", dir(session_id)),
             image,
         }
     }
@@ -170,22 +170,12 @@ mod tests {
 
     #[test]
     fn a_path_is_told_by_the_session_and_the_content() {
-        for (bytes, extension) in [
-            (fixture::png("a"), "png"),
-            (fixture::jpeg(), "jpg"),
-            (fixture::webp(), "webp"),
-        ] {
-            let path = image(bytes.clone()).path().to_owned();
-            let name = path.strip_prefix(".sakana/sessions/s.images/");
-            let name = name.unwrap().strip_suffix(extension).unwrap();
-            let digits = name.strip_suffix('.').unwrap();
-            assert!(digits.len() == 16 && digits.bytes().all(|b| b.is_ascii_hexdigit()));
-            assert_eq!(image(bytes).path(), path);
-        }
-        assert_ne!(
-            image(fixture::png("a")).path(),
-            image(fixture::png("b")).path()
-        );
+        let path = image(fixture::png("a")).path().to_owned();
+        let name = path.strip_prefix(".sakana/sessions/s.images/");
+        let digits = name.unwrap().strip_suffix(".png").unwrap();
+        assert!(digits.len() == 16 && digits.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(image(fixture::png("a")).path(), path);
+        assert_ne!(image(fixture::png("b")).path(), path);
     }
 
     /// An earlier message may name a file that is there already, so it stays

@@ -20,12 +20,11 @@ use sakanacode_core::tools::media::{self, Reject};
 const MAX_CHECKED_BYTES: usize = 32 * MIB;
 const MIB: usize = 1024 * 1024;
 
-/// An image that keeps the rules of `core` for what `read_image` returns.
+/// A PNG that keeps the rules of `core` for what `read_image` returns.
 #[derive(Clone)]
 pub struct AgentImage {
     bytes: Vec<u8>,
     sha256: String,
-    extension: &'static str,
 }
 
 impl fmt::Debug for AgentImage {
@@ -34,13 +33,12 @@ impl fmt::Debug for AgentImage {
         f.debug_struct("AgentImage")
             .field("bytes", &self.bytes.len())
             .field("sha256", &self.sha256)
-            .field("extension", &self.extension)
             .finish()
     }
 }
 
 impl AgentImage {
-    /// Check that the agent can open the image `bytes`.
+    /// Check that `bytes` are a PNG that the agent can open.
     ///
     /// The pixels are not decoded, so damage in them goes unnoticed.
     ///
@@ -51,9 +49,9 @@ impl AgentImage {
         if bytes.len() > MAX_CHECKED_BYTES {
             return Err(too_large(bytes.len()));
         }
-        let (mime, extension) = type_of(&bytes).ok_or("it is not a PNG, JPEG or WebP image")?;
-        let valid = media::validate(&format!("data:{mime};base64,{}", BASE64.encode(&bytes)))
+        let valid = media::validate(&format!("data:image/png;base64,{}", BASE64.encode(&bytes)))
             .map_err(|reject| match reject {
+                Reject::MimeMismatch => "it is not a PNG image".to_owned(),
                 Reject::TooLargeEncoded | Reject::TooLargeDecoded => too_large(bytes.len()),
                 Reject::TooManyPixels { width, height } => {
                     format!("{width}x{height} is too many pixels")
@@ -70,7 +68,6 @@ impl AgentImage {
         Ok(Self {
             bytes,
             sha256: valid.meta.sha256,
-            extension,
         })
     }
 
@@ -83,25 +80,6 @@ impl AgentImage {
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
-
-    /// The file extension for the type of the image, without the dot.
-    pub fn extension(&self) -> &'static str {
-        self.extension
-    }
-}
-
-/// The MIME type and the file extension of the image that starts with `head`,
-/// or `None` when the tool does not open its type.
-fn type_of(head: &[u8]) -> Option<(&'static str, &'static str)> {
-    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some(("image/png", "png"))
-    } else if head.starts_with(b"\xff\xd8\xff") {
-        Some(("image/jpeg", "jpg"))
-    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
-        Some(("image/webp", "webp"))
-    } else {
-        None
-    }
 }
 
 /// The reason to refuse an image of `len` bytes for its size.
@@ -113,9 +91,6 @@ fn too_large(len: usize) -> String {
 #[cfg(test)]
 pub(crate) mod fixture {
     use std::io::Write;
-
-    use base64::engine::general_purpose::STANDARD as BASE64;
-    use base64::Engine;
 
     /// A PNG of one pixel, with `tag` as its comment to tell it from others.
     pub(crate) fn png(tag: &str) -> Vec<u8> {
@@ -130,22 +105,6 @@ pub(crate) mod fixture {
     /// A PNG of one pixel that says it is an animation.
     pub(crate) fn animated_png() -> Vec<u8> {
         png_with(1, 1, b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0])
-    }
-
-    /// A JPEG of one pixel.
-    pub(crate) fn jpeg() -> Vec<u8> {
-        let base64 = concat!(
-            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP////////////////////////////////////////////",
-            "//////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAA",
-            "AAAAAAAAAv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AT//Z"
-        );
-        BASE64.decode(base64).unwrap()
-    }
-
-    /// A WebP of one pixel.
-    pub(crate) fn webp() -> Vec<u8> {
-        let base64 = "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAdQ5CIXuf+BiOh/AAA=";
-        BASE64.decode(base64).unwrap()
     }
 
     /// A PNG with the data of one pixel, and `chunk` with `data` before it.
@@ -184,16 +143,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_image_of_each_type_is_taken_as_it_is() {
-        for (bytes, extension) in [
-            (fixture::png("a"), "png"),
-            (fixture::png_sized(2560, 1440), "png"),
-            (fixture::jpeg(), "jpg"),
-            (fixture::webp(), "webp"),
-        ] {
+    fn a_png_is_taken_as_it_is() {
+        for bytes in [fixture::png("a"), fixture::png_sized(2560, 1440)] {
             let image = AgentImage::new(bytes.clone()).unwrap();
             assert_eq!(image.bytes(), bytes);
-            assert_eq!(image.extension(), extension);
         }
     }
 
@@ -214,12 +167,8 @@ mod tests {
             (large, "5.0 MiB is too large"),
             (fixture::animated_png(), "it is an animated PNG"),
             (fixture::png("a")[..20].to_vec(), "it is damaged"),
-            (b"GIF89a".to_vec(), "it is not a PNG, JPEG or WebP image"),
-            (
-                b"RIFF\x04\0\0\0WAVEfmt ".to_vec(),
-                "it is not a PNG, JPEG or WebP image",
-            ),
-            (Vec::new(), "it is not a PNG, JPEG or WebP image"),
+            (b"GIF89a".to_vec(), "it is not a PNG image"),
+            (Vec::new(), "it is not a PNG image"),
         ] {
             assert_eq!(AgentImage::new(bytes).unwrap_err(), why);
         }

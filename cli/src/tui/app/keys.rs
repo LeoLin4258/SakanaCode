@@ -1033,7 +1033,7 @@ mod tests {
             ("\"DIR/my shot.png\"", None),
             ("DIR/my\\ shot.png", None),
             ("  DIR/a.png \r\n", None),
-            ("DIR/a.png  DIR/b.jpg ", None),
+            ("DIR/a.png  DIR/b.png ", None),
             ("DIR/a.png\r'DIR/my shot.png'", None),
             ("DIR/retina.png", None),
             (&eleven, Some("[Pasted text #1 +11 lines]")),
@@ -1044,7 +1044,7 @@ mod tests {
                 let dir = if in_workspace { &ws } else { &elsewhere }.path();
                 for (name, image) in [
                     ("a.png", png("a")),
-                    ("b.jpg", fixture::jpeg()),
+                    ("b.png", png("b")),
                     ("my shot.png", png("shot")),
                     ("retina.png", fixture::png_sized(3024, 1964)),
                 ] {
@@ -1134,7 +1134,11 @@ mod tests {
                 fixture::png_sized(3024, 1964),
                 "3024x1964 is too many pixels",
             ),
-            (b"GIF89a".to_vec(), "it is not a PNG, JPEG or WebP image"),
+            // The start of a JPEG.
+            (
+                b"\xff\xd8\xff\xe0\0\x10JFIF\0".to_vec(),
+                "it is not a PNG image",
+            ),
         ] {
             let mut app = mk();
             typ(&mut app, "look");
