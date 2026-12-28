@@ -84,7 +84,7 @@ pub async fn run_turn(
     input: &UserInputPayload,
     cancel: &CancellationToken,
 ) {
-    session.begin_turn(id, input.text()).await;
+    session.begin_turn(id, input.text(), cancel).await;
     session.record(Message::user_from_input(input));
     // Ahead of the first compaction check, so the budget counts them.
     if !cancel.is_cancelled() {
@@ -161,7 +161,7 @@ pub async fn run_turn(
     if cancel.is_cancelled() {
         session.finish_turn_aborted(id).await;
     } else {
-        session.finish_turn_completed(id).await;
+        session.finish_turn_completed(id, cancel).await;
     }
 }
 
