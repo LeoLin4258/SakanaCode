@@ -159,8 +159,6 @@ const PASTE_TAIL: Duration = Duration::from_millis(150);
 const MIN_KEYS: usize = 16;
 
 /// Whether `key` is the terminal's own paste key, Cmd+V on macOS.
-///
-/// In the composer it asks for the clipboard and types nothing.
 pub(super) fn is_terminal_paste_key(key: &KeyEvent) -> bool {
     key.code == KeyCode::Char('v')
         && key.modifiers.contains(KeyModifiers::SUPER)

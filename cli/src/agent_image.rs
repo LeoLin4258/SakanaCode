@@ -174,8 +174,7 @@ mod tests {
         }
     }
 
-    /// The length is told before the type, so data of this length is refused
-    /// without being encoded.
+    /// The length is told whether or not the data is a PNG.
     #[test]
     fn data_over_the_checked_length_is_refused_for_its_length() {
         for head in [&fixture::png("a")[..], b"no image"] {
