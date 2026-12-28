@@ -1544,7 +1544,8 @@ mod tests {
             (home.join(".aws"), true),
             (home.join("secret"), true),
             (home.join("out"), true),
-            // The agent's tool knows the home folder by its name only.
+            // The agent's tool first judges the path as it is written, and this
+            // one does not start with the name of the home folder.
             (real.join("Desktop"), true),
         ] {
             let (mut app, convo, ws) = mk_live_ws();

@@ -54,8 +54,8 @@ pub(super) fn find(text: &str) -> Vec<(Range<usize>, PathBuf)> {
     images
 }
 
-/// Whether `text` can be nothing but absolute paths, at most [`MAX_PATHS`],
-/// going by the text alone.
+/// Whether `text` reads as nothing but absolute paths, and in no such reading as
+/// more than [`MAX_PATHS`], going by the text alone.
 fn is_few_paths(text: &str) -> bool {
     let is_absolute = |pasted: &PastedPath| Path::new(&pasted.path).is_absolute();
     let mut count = 0;
