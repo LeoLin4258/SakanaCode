@@ -47,11 +47,16 @@ for example because it has too many pixels, no marker shows and a note says why.
 
 A path is sent as you pasted it, with a space between it and a word that touches
 the marker. Two kinds of image are sent as the path of a copy: one from the
-clipboard, and one that the agent may not read where it is. In `workspace-write`
-and `read-only` that is a file outside the workspace and your home folder. The
-copy is written to `.sakana/sessions/<session id>.images/` in the workspace when
-you send the message. It stays there as long as the session does, and a fork
-gets its own.
+clipboard, and one that the permission mode does not let the agent read. In
+`workspace-write` and `read-only` the agent reads files in the workspace and in
+your home folder. It does not read the places at home that hold credentials,
+such as `~/.aws`, or a file elsewhere that a symlink leads to.
+
+The copy is written to `.sakana/sessions/<session id>.images/` in the workspace
+when you send the message. It stays there as long as the session that you pasted
+the image in. A draft that you send in another session, and a prompt that you
+bring back in a later one with `Up`, name the file of that first session. A fork
+gets its own copies.
 
 The terminal's own paste key, such as `Cmd+V`, also reads an image on the
 clipboard if the terminal lets Sakana Code know about the key. On macOS,
