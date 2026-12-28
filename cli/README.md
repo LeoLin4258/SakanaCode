@@ -41,16 +41,19 @@ screenshot. Delete the marker to leave the image out.
 
 The marker stands for the path of a file. The model receives the path as text,
 not the image, and the agent opens the file with its `read_image` tool, which
-takes PNG, JPEG and WebP. The path of any other file stays text, and so does a
-relative path or a path among other words. If the tool would refuse an image,
-for example because it has too many pixels, no marker shows and a note says why.
+takes PNG, JPEG and WebP. A marker shows only for a paste that is nothing but
+absolute paths of such images. The path of any other file stays text, and so do
+a relative path, a path among other words, and a large paste, which becomes one
+`[Pasted text]` label as before. If an image breaks a limit of the tool, for
+example because it has too many pixels, no marker shows and a note says why.
 
-A path is sent as you pasted it, with a space between it and a word that touches
+A path is sent as you pasted it, with a space between it and text that touches
 the marker. Two kinds of image are sent as the path of a copy: one from the
-clipboard, and one that the permission mode does not let the agent read. In
+clipboard, and one that the agent may not be able to read where it is. In
 `workspace-write` and `read-only` the agent reads files in the workspace and in
-your home folder. It does not read the places at home that hold credentials,
-such as `~/.aws`, or a file elsewhere that a symlink leads to.
+your home folder, except some places at home that hold credentials, such as
+`~/.aws`, and except a file elsewhere that a symlink leads to. The permission
+mode at the time of the paste decides.
 
 The copy is written to `.sakana/sessions/<session id>.images/` in the workspace
 when you send the message. It stays there as long as the session that you pasted
@@ -59,8 +62,8 @@ bring back in a later one with `Up`, name the file of that first session. A fork
 gets its own copies.
 
 The terminal's own paste key, such as `Cmd+V`, also reads an image on the
-clipboard if the terminal lets Sakana Code know about the key. On macOS,
-Terminal.app, kitty and WezTerm do not, so press `Ctrl+V` there.
+clipboard when the terminal passes the key on or sends an empty paste. If
+nothing happens, press `Ctrl+V`.
 
 Reading the clipboard works on macOS and Linux only for now. On Linux it needs
 `wl-paste` (from wl-clipboard, for Wayland) or `xclip` (for X11), and the image
