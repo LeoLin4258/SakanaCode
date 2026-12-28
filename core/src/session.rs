@@ -1938,11 +1938,18 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use crate::agent::AgentState;
+    use crate::client::message::Reply;
+    use crate::client::mock::FlakyMockClient;
     use crate::client::protocol::FunctionCall;
     use crate::client::retryable::fast_retry_schedule;
     use crate::client::LlmClient;
     use crate::client::LlmError;
     use crate::constants::agent::{DEFAULT_SYSTEM_PROMPT, FALLBACK_AUTO_COMPACT_TOKEN_LIMIT};
+    use crate::engine::EngineImpl;
+    use crate::middleware::{
+        Middleware, MiddlewareAction, MiddlewareEventPayload, MiddlewareState,
+        POINT_TOOL_BEFORE_EXECUTE,
+    };
     use crate::model_catalog::{self, ModelMetadata};
     use crate::project_config::ToolActivation;
     use crate::protocol::{Attachment, Event};
@@ -2362,6 +2369,242 @@ mod tests {
             *SEEN.lock().unwrap(),
             [("host".to_owned(), "attachment_dropped".to_owned())]
         );
+    }
+
+    /// A session whose stub tool has a `tool.before_execute` hook. The model
+    /// asks for that tool in every reply.
+    struct HookedCall {
+        session: Arc<Session>,
+        events: mpsc::UnboundedReceiver<Event>,
+        call: ToolCall,
+        tool_ran: Arc<AtomicBool>,
+    }
+
+    /// The hook of [`HookedCall`]. It cancels `interrupt`, the token of its
+    /// turn, and returns `verdict`.
+    struct CallHook {
+        tool: &'static str,
+        verdict: Vec<MiddlewareAction>,
+        interrupt: Option<CancellationToken>,
+    }
+    impl Middleware for CallHook {
+        fn id(&self) -> &str {
+            self.tool
+        }
+        fn handles(&self, point: &str) -> bool {
+            point == POINT_TOOL_BEFORE_EXECUTE
+        }
+        fn priority(&self) -> i64 {
+            0
+        }
+        fn description(&self) -> &str {
+            "answers the call of one stub tool"
+        }
+        fn invoke_one(
+            &self,
+            _point: &str,
+            _context: &MiddlewareTurnContext<'_>,
+            payload: MiddlewareEventPayload,
+            _state: &mut MiddlewareState,
+            _audit: &mut MiddlewarePointAudit,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Vec<MiddlewareAction>> + Send>> {
+            let own_call = matches!(
+                &payload,
+                MiddlewareEventPayload::ToolBeforeExecutePayload(payload)
+                    if payload.tool_name == self.tool
+            );
+            if !own_call {
+                return Box::pin(async { Vec::new() });
+            }
+            if let Some(turn) = &self.interrupt {
+                turn.cancel();
+            }
+            let verdict = self.verdict.clone();
+            Box::pin(async move { verdict })
+        }
+    }
+
+    /// `tool` names the stub tool, its module, its hook and the session. The
+    /// tool and middleware registries are process-wide, so each `HookedCall`
+    /// needs its own name.
+    fn hooked_call(
+        tool: &'static str,
+        verdict: Vec<MiddlewareAction>,
+        interrupt: Option<CancellationToken>,
+        cwd: &Path,
+    ) -> HookedCall {
+        crate::middleware::register_builtin_middleware(CallHook {
+            tool,
+            verdict,
+            interrupt,
+        })
+        .unwrap();
+
+        let tool_ran = Arc::new(AtomicBool::new(false));
+        let ran = Arc::clone(&tool_ran);
+        let spec = serde_json::from_value(serde_json::json!({
+            "type": "function",
+            "name": tool,
+            "description": "test stub",
+            "parameters": { "type": "object", "properties": {} },
+        }))
+        .unwrap();
+        // Default-off, so the stub reaches only the agent that turns it on.
+        root_registry().register(
+            &Arc::new(ModuleSpec::new(tool, tool, "test stub", false)),
+            spec,
+            ToolImpl::from_async_fn(move |args| {
+                ran.store(true, Ordering::SeqCst);
+                // The model never stops asking, so a tool that runs ends the
+                // turn.
+                args.cancel.cancel();
+                async { Ok(ToolOutput::text("ran")) }
+            }),
+            Vec::new(),
+        );
+        let mut activation = ToolActivation::default();
+        activation.set_module_enabled(tool.to_owned(), true);
+
+        let call = ToolCall {
+            id: "call_1".to_owned(),
+            kind: "function".to_owned(),
+            function: FunctionCall {
+                name: tool.to_owned(),
+                arguments: "{}".to_owned(),
+            },
+        };
+        let client = LlmClient::Mock(FlakyMockClient::new(
+            0,
+            LlmError::Other("unused".to_owned()),
+            Ok(Reply::from_parts(
+                Message::assistant("").with_tool_calls([call.clone()]),
+                None,
+            )),
+        ));
+        let (event_tx, events) = mpsc::unbounded_channel();
+        let agent_state = Arc::new(
+            AgentState::new(client, cwd)
+                .with_tool_activation(&activation)
+                .with_event_sender(event_tx),
+        );
+        HookedCall {
+            session: Arc::new(Session::new(tool, agent_state)),
+            events,
+            call,
+            tool_ran,
+        }
+    }
+
+    impl HookedCall {
+        /// Assert that the tool did not run, that no tool call event was sent,
+        /// and that the history records the call as aborted.
+        ///
+        /// Returns the events of the session so far.
+        fn assert_call_aborted(&mut self) -> Vec<EventMsg> {
+            assert!(
+                !self.tool_ran.load(Ordering::SeqCst),
+                "the tool ran after the interrupt"
+            );
+            let events: Vec<_> = std::iter::from_fn(|| self.events.try_recv().ok())
+                .map(|event| event.msg)
+                .collect();
+            assert!(
+                !events.iter().any(|event| matches!(
+                    event,
+                    EventMsg::ToolCallBegin { .. } | EventMsg::ToolCallEnd { .. }
+                )),
+                "{events:?}"
+            );
+            let result = self.session.messages().pop().unwrap();
+            assert_eq!(result.role, "tool");
+            assert_eq!(result.tool_call_id.as_ref(), Some(&self.call.id));
+            assert_eq!(result.content.as_deref(), Some("tool call aborted"));
+            assert_eq!(result.exit_code, None);
+            events
+        }
+    }
+
+    /// An interrupt that arrives while a `tool.before_execute` hook runs keeps
+    /// the tool from starting, whatever the hook returns. A hook that fails
+    /// closed denies the call when the interrupt ends its own check, and the
+    /// model must not read that as a refusal.
+    #[tokio::test]
+    async fn call_tool_does_not_start_a_tool_after_an_interrupt_in_its_hook() {
+        let cwd = tempfile::tempdir().unwrap();
+        let deny = serde_json::from_value(serde_json::json!({
+            "type": "tool.decision",
+            "decision": "deny",
+        }))
+        .unwrap();
+        for (tool, verdict) in [
+            ("hooked_call", Vec::new()),
+            ("hooked_denied_call", vec![deny]),
+        ] {
+            let denies = !verdict.is_empty();
+            let cancel = CancellationToken::new();
+            let mut hooked = hooked_call(tool, verdict, Some(cancel.clone()), cwd.path());
+
+            let result = hooked
+                .session
+                .call_tool("turn-1", hooked.call.clone(), &cancel)
+                .await
+                .unwrap();
+
+            assert_eq!(result, ("tool call aborted".to_owned(), None), "{tool}");
+            hooked.assert_call_aborted();
+            let audited = transcript::read_records(hooked.session.transcript.path())
+                .unwrap()
+                .iter()
+                .any(|record| {
+                    matches!(record, Record::Middleware { audit, .. }
+                        if audit.applied.iter().any(|entry| entry.module_id == tool))
+                });
+            assert_eq!(audited, denies, "the transcript keeps the denial of {tool}");
+        }
+    }
+
+    /// `run_single_turn` runs outside the event loop, as a sub-agent does. Its
+    /// session has no foreground task, so only the supplied token says that the
+    /// turn was interrupted.
+    #[tokio::test]
+    async fn a_single_turn_does_not_start_a_tool_after_an_interrupt_in_its_hook() {
+        let cwd = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        let mut hooked = hooked_call(
+            "hooked_single_turn_call",
+            Vec::new(),
+            Some(cancel.clone()),
+            cwd.path(),
+        );
+
+        EngineImpl::Builtin
+            .run_single_turn(
+                Arc::clone(&hooked.session),
+                "turn-1".to_owned(),
+                "go".to_owned(),
+                &cancel,
+            )
+            .await
+            .unwrap();
+
+        let events = hooked.assert_call_aborted();
+        assert_eq!(events.last(), Some(&EventMsg::TurnAborted));
+    }
+
+    /// The hook of [`HookedCall`] does not itself keep the tool from running.
+    #[tokio::test]
+    async fn call_tool_starts_the_tool_when_its_hook_returns() {
+        let cwd = tempfile::tempdir().unwrap();
+        let hooked = hooked_call("hooked_allowed_call", Vec::new(), None, cwd.path());
+
+        let (output, _exit_code) = hooked
+            .session
+            .call_tool("turn-1", hooked.call.clone(), &CancellationToken::new())
+            .await
+            .unwrap();
+
+        assert_eq!(output, "ran");
+        assert!(hooked.tool_ran.load(Ordering::SeqCst));
     }
 
     /// A tool that returns images (e.g. a `computer` screenshot) gets those
