@@ -1171,19 +1171,42 @@ mod tests {
             .collect()
     }
 
+    /// The paths of `count` images in the new folder `dir`, each with `separator`
+    /// after it.
+    fn paths_of_images(dir: &Path, count: usize, separator: &str) -> String {
+        std::fs::create_dir(dir).unwrap();
+        let mut paths = String::new();
+        for n in 0..count {
+            let path = dir.join(format!("{n}.png"));
+            std::fs::write(&path, png(&n.to_string())).unwrap();
+            paths += &format!("{}{separator}", path.display());
+        }
+        paths
+    }
+
     /// Nine images in a folder with a long name in `dir`, as their paths on one
     /// line.
     fn nine_long_paths(dir: &Path) -> String {
-        let dir = dir.join("screenshots-".repeat(10));
-        std::fs::create_dir(&dir).unwrap();
-        let mut line = String::new();
-        for n in 0..9 {
-            let path = dir.join(format!("{n}.png"));
-            std::fs::write(&path, png(&n.to_string())).unwrap();
-            line += &format!("{} ", path.display());
-        }
+        let line = paths_of_images(&dir.join("screenshots-".repeat(10)), 9, " ");
         assert!(line.len() > 1000, "{line}");
         line
+    }
+
+    /// Check that the message sent for [`paths_of_images`] names a copy of each
+    /// image, and that the copies are in `ws`.
+    async fn assert_sent_as_copies(
+        convo: &Conversation,
+        ws: &tempfile::TempDir,
+        count: usize,
+        separator: &str,
+    ) {
+        let copies: Vec<_> = (0..count).map(|n| path_of(&n.to_string())).collect();
+        assert_eq!(received(convo).await, copies.join(separator));
+        assert_eq!(written(ws).len(), count);
+        for (n, copy) in copies.iter().enumerate() {
+            let copy = std::fs::read(ws.path().join(copy)).unwrap();
+            assert_eq!(copy, png(&n.to_string()));
+        }
     }
 
     #[tokio::test]
@@ -1217,17 +1240,44 @@ mod tests {
         paste(&mut app, &nine_long_paths(folder.path()));
         assert_eq!(app.composer.text, markers(9, " "));
         app.on_term_event(k(KeyCode::Enter));
-        let copies: Vec<_> = (0..9).map(|n| path_of(&n.to_string())).collect();
-        assert_eq!(received(&convo).await, copies.join(" "));
-        assert_eq!(written(&ws).len(), 9);
-        for (n, copy) in copies.iter().enumerate() {
-            let copy = std::fs::read(ws.path().join(copy)).unwrap();
-            assert_eq!(copy, png(&n.to_string()));
+        assert_sent_as_copies(&convo, &ws, 9, " ").await;
+    }
+
+    /// Each of the lines can also be two absolute paths.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn six_image_paths_in_a_folder_whose_name_ends_in_a_space_show_a_marker_for_each() {
+        let (mut app, convo, ws) = mk_live_ws();
+        let (_, folder) = outside(&app);
+        let pasted = paths_of_images(&folder.path().join("sp "), 6, "\n");
+        paste(&mut app, &pasted);
+        assert_eq!(app.composer.text, markers(6, "\n"));
+        app.on_term_event(k(KeyCode::Enter));
+        assert_sent_as_copies(&convo, &ws, 6, "\n").await;
+    }
+
+    #[tokio::test]
+    async fn an_image_path_before_a_megabyte_of_blank_space_goes_in_as_one_label_of_text() {
+        for blank in [" ", "\n"] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let path = format!("{}/a.png", write_files(ws.path()));
+            let pasted = format!("{path}{}", blank.repeat(1_000_000));
+            paste(&mut app, &pasted);
+            let size = match blank {
+                "\n" => "+1000000 lines".to_owned(),
+                _ => format!("{} chars", pasted.len()),
+            };
+            // Cut, so that a failure does not print the megabyte.
+            let draft: String = app.composer.text.chars().take(40).collect();
+            assert_eq!(draft, format!("[Pasted text #1 {size}]"));
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo).await, path);
+            assert_eq!(written(&ws), [""; 0]);
         }
     }
 
-    /// No file of such a paste is read: there is no note about the image that
-    /// the agent cannot open, and no copy of the one that it may not read.
+    /// No image of such a paste is read whole: there is no note about the one
+    /// that the agent cannot open, and no copy of the one that it may not read.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_large_paste_of_more_than_ten_image_paths_goes_in_as_one_label_of_text() {
@@ -1235,6 +1285,7 @@ mod tests {
             ("\n", 10, "a.png"),
             ("\n", 10, "retina.png"),
             (" ", 100, "a.png"),
+            (" ", 20_000, "a.png word"),
         ] {
             let (mut app, convo, ws) = mk_live_ws();
             let (dir, _folder) = outside(&app);
@@ -1259,7 +1310,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn more_than_ten_image_paths_on_one_line_stay_text_and_none_is_read() {
-        for content in [png("a"), png("a")[..20].to_vec()] {
+        let damaged = || png("a")[..20].to_vec();
+        for (content, count, last) in [
+            (png("a"), 40, ""),
+            (damaged(), 40, ""),
+            (png("a"), 11, "word"),
+            (damaged(), 11, "word"),
+        ] {
             let (mut app, convo, ws) = mk_live_ws();
             let folder = tempfile::Builder::new()
                 .prefix("")
@@ -1273,8 +1330,9 @@ mod tests {
             let path = format!("{} ", image.display());
             // A longer paste would go in as a label. Where the temp folder has a
             // long path, as on macOS, fewer than forty fit.
-            let pasted = path.repeat(40.min(1000 / path.len()));
-            assert!(pasted.len() > 10 * path.len(), "{pasted}");
+            let count = count.min((1000 - last.len()) / path.len());
+            assert!(count > 10, "{path}");
+            let pasted = path.repeat(count) + last;
             paste(&mut app, &pasted);
             assert_eq!(app.composer.text, pasted);
             assert_eq!(notes(&app), [""; 0]);

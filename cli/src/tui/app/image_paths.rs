@@ -14,6 +14,13 @@ use crate::pathutils::normalize_path;
 // The UI waits while every image that gets a marker is read whole.
 const MAX_PATHS: usize = 10;
 
+/// The longest text, in bytes, that is searched for paths.
+///
+/// It has room for [`MAX_PATHS`] of the longest paths that Linux opens, each
+/// 4096 bytes with what separates it from the next.
+// Megabytes of blank space around a path would make every frame slow.
+const MAX_BYTES: usize = MAX_PATHS * 4096;
+
 /// A path in a pasted text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PastedPath {
@@ -29,17 +36,29 @@ struct PastedPath {
 /// without `.` and `..`.
 ///
 /// Empty unless `text` is nothing but absolute paths, at most [`MAX_PATHS`],
-/// each of a file of a type that the agent opens as an image.
+/// each of a file of a type that the agent opens as an image. Empty as well when
+/// `text` is longer than [`MAX_BYTES`].
 pub(super) fn find(text: &str) -> Vec<(Range<usize>, PathBuf)> {
-    if !is_few_paths(text) {
+    find_by(text, is_image_file)
+}
+
+/// [`find`], with `is_image` to tell whether the file at a path is an image.
+fn find_by(text: &str, is_image: impl Fn(&Path) -> bool) -> Vec<(Range<usize>, PathBuf)> {
+    if text.len() > MAX_BYTES {
         return Vec::new();
     }
     let mut images = Vec::new();
     let mut start = 0;
     for line in text.split('\n') {
+        let left = MAX_PATHS - images.len();
         let named = readings(line, !cfg!(windows))
             .into_iter()
-            .find_map(|paths| paths.into_iter().map(image).collect::<Option<Vec<_>>>());
+            // Counted before any of its files is opened.
+            .filter(|paths| paths.len() <= left)
+            .find_map(|paths| {
+                let named = paths.into_iter().map(|path| image(path, &is_image));
+                named.collect::<Option<Vec<_>>>()
+            });
         let Some(named) = named else {
             return Vec::new();
         };
@@ -53,35 +72,15 @@ pub(super) fn find(text: &str) -> Vec<(Range<usize>, PathBuf)> {
     images
 }
 
-/// Whether `text` reads as nothing but absolute paths, and in no such reading as
-/// more than [`MAX_PATHS`], going by the text alone.
-fn is_few_paths(text: &str) -> bool {
-    let is_absolute = |pasted: &PastedPath| Path::new(&pasted.path).is_absolute();
-    let mut count = 0;
-    text.split('\n').all(|line| {
-        // Which reading holds is for the files to say, so the longest counts.
-        let most = readings(line, !cfg!(windows))
-            .iter()
-            .filter(|paths| paths.iter().all(is_absolute))
-            .map(Vec::len)
-            .max();
-        let Some(most) = most else {
-            return false;
-        };
-        count += most;
-        count <= MAX_PATHS
-    })
-}
-
-/// Where `pasted` is written and the image file it names, or `None` unless it
-/// is the absolute path of one.
-fn image(pasted: PastedPath) -> Option<(Range<usize>, PathBuf)> {
+/// Where `pasted` is written and the file it names, or `None` unless it is an
+/// absolute path and `is_image` holds for that file.
+fn image(pasted: PastedPath, is_image: impl Fn(&Path) -> bool) -> Option<(Range<usize>, PathBuf)> {
     // The agent's tool resolves a `..` by the text as well. Behind a symlink
     // the system may open another file.
     let file = normalize_path(Path::new(&pasted.path));
     // A relative path is more often a file to work on than a picture to look
     // at.
-    (file.is_absolute() && is_image_file(&file)).then_some((pasted.at, file))
+    (file.is_absolute() && is_image(&file)).then_some((pasted.at, file))
 }
 
 /// The lists of paths `line` can mean, likeliest first: one path as it is,
@@ -139,6 +138,8 @@ fn shell_words(line: &str, escapes: bool) -> Option<Vec<PastedPath>> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
     use crate::agent_image::fixture;
 
@@ -234,6 +235,44 @@ mod tests {
         for text in cases {
             assert_eq!(found(&text), [""; 0], "{text:?}");
         }
+    }
+
+    /// The files that are looked at to find that `text` names no images.
+    fn looked_at(text: &str) -> Vec<PathBuf> {
+        let looked_at = RefCell::new(Vec::new());
+        let found = find_by(text, |file| {
+            looked_at.borrow_mut().push(file.to_owned());
+            is_image_file(file)
+        });
+        assert_eq!(found, []);
+        looked_at.into_inner()
+    }
+
+    #[test]
+    fn no_image_of_a_line_of_eleven_and_a_word_is_looked_at() {
+        let folder = folder();
+        let line = format!("{}/b.jpg ", folder.path().display()).repeat(11) + "word";
+        // The line can still be one path with spaces in it.
+        assert_eq!(looked_at(&line), [Path::new(&line)]);
+    }
+
+    #[test]
+    fn no_image_of_a_line_of_twenty_thousand_and_a_word_is_looked_at() {
+        let folder = folder();
+        let line = format!("{}/b.jpg ", folder.path().display()).repeat(20_000) + "word";
+        let looked_at = looked_at(&line).len();
+        assert!(looked_at <= 1, "{looked_at} files are looked at");
+    }
+
+    #[test]
+    fn ten_of_the_longest_paths_are_found_and_not_in_a_longer_text() {
+        let dir = std::env::temp_dir().display().to_string();
+        // With the line break after it, a path takes 4096 bytes.
+        let path = format!("{dir}/{}\n", "x".repeat(4094 - dir.len()));
+        let mut text = path.repeat(10);
+        assert_eq!(find_by(&text, |_| true).len(), 10);
+        text.push(' ');
+        assert_eq!(find_by(&text, |_| true).len(), 0);
     }
 
     #[test]
