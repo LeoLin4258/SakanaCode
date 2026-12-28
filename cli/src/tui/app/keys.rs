@@ -8,6 +8,7 @@ use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyMod
 use sakanacode_core::session::client::UserInputOptions;
 use sakanacode_core::transcript::new_session_id;
 
+use super::super::input::is_terminal_paste_key;
 use super::composer::Edit;
 use super::modal::Panel;
 use super::op::{Operation, TurnState};
@@ -26,7 +27,6 @@ impl Edit {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        let superkey = key.modifiers.contains(KeyModifiers::SUPER);
         // Windows reports AltGr, which types text, as Ctrl+Alt.
         let altgr = cfg!(windows) && ctrl && alt;
         Some(match key.code {
@@ -55,8 +55,6 @@ impl Edit {
             // chord everyone reaches for is free to mean what they expect.
             KeyCode::Char('z') if ctrl && !alt => Edit::Undo,
 
-            // The terminal's own paste key, see `on_key`.
-            KeyCode::Char('v') if superkey && !(ctrl || alt) => return None,
             KeyCode::Char(c) if altgr || !(ctrl || alt) => Edit::Insert(c),
             _ => return None,
         })
@@ -147,6 +145,14 @@ impl App {
             return;
         }
 
+        // Before the editing chords, which would type its `v`. Ghostty 1.3.1
+        // passes this key on when the clipboard holds an image and no text.
+        if is_terminal_paste_key(&key) {
+            self.request = Some(Request::PasteImage { quiet: true });
+            self.exit_armed = false;
+            return;
+        }
+
         // Editing chords first; what is left below is the app's own keys.
         if let Some(edit) = Edit::from_key(&key) {
             self.edit(edit);
@@ -176,14 +182,6 @@ impl App {
             }
             KeyCode::Char('v') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.request = Some(Request::PasteImage { quiet: false })
-            }
-            // Cmd+V on macOS. Ghostty 1.3.1 passes it on when the clipboard
-            // holds an image and no text.
-            KeyCode::Char('v')
-                if key.modifiers.contains(KeyModifiers::SUPER)
-                    && !key.modifiers.contains(KeyModifiers::ALT) =>
-            {
-                self.request = Some(Request::PasteImage { quiet: true })
             }
             KeyCode::Char('r') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.open_history_search()

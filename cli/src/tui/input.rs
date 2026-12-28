@@ -160,8 +160,8 @@ const MIN_KEYS: usize = 16;
 
 /// Whether `key` is the terminal's own paste key, Cmd+V on macOS.
 ///
-/// It asks for the clipboard and types nothing.
-fn is_terminal_paste_key(key: &KeyEvent) -> bool {
+/// In the composer it asks for the clipboard and types nothing.
+pub(super) fn is_terminal_paste_key(key: &KeyEvent) -> bool {
     key.code == KeyCode::Char('v')
         && key.modifiers.contains(KeyModifiers::SUPER)
         && !key
