@@ -1,8 +1,8 @@
 //! The image files a paste names.
 //!
-//! A terminal hands over a dropped file by pasting its path, and each has its
-//! own way to write one: as it is, or escaped or quoted for a shell. A path
-//! copied by hand arrives the same way.
+//! A dropped file arrives as a paste of its path, and each terminal has its own
+//! way to write one: as it is, or escaped or quoted for a shell. A path copied
+//! by hand arrives the same way.
 
 use std::ops::Range;
 use std::path::Path;
@@ -69,9 +69,9 @@ fn readings(line: &str, escapes: bool) -> Vec<Vec<PastedPath>> {
     .collect()
 }
 
-/// `line` split at ASCII whitespace outside quotes. The words read without
-/// their quotes, and without backslashes when those are `escapes`. `None` when
-/// a quote or an escape is left open.
+/// `line` split at ASCII whitespace that is neither quoted nor escaped. The
+/// words read without their quotes, and without backslashes when those are
+/// `escapes`. `None` when a quote or an escape is left open.
 fn shell_words(line: &str, escapes: bool) -> Option<Vec<PastedPath>> {
     let mut words = Vec::new();
     let mut word: Option<PastedPath> = None;

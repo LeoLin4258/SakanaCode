@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 const READ_LIMIT: Duration = Duration::from_secs(5);
 
 // JavaScript for `osascript`: write the clipboard's image to stdout as a PNG,
-// or nothing when it holds none. A file counts as none: one copied in Finder
-// may carry its icon as picture data, and the icon is not the image.
+// or nothing when it holds none. A copied file counts as none, so that a
+// picture beside it, such as its icon, is not taken for the image in it.
 const SCRIPT: &str = include_str!("clipboard_image.js");
 
 // Programs that read a Linux clipboard, in the order they are asked. The types
-// are listed first: asked for a PNG, `xclip` hands over text or a copied file's
-// path as if it were one.
+// are listed first: asked for a PNG, `xclip` can hand over text or a copied
+// file's path as if it were one.
 const LINUX_READERS: [Reader; 2] = [
     Reader {
         program: "wl-paste",
@@ -312,8 +312,8 @@ mod tests {
         }
     }
 
-    /// `xclip` answers a request for a PNG with whatever it has, so only the
-    /// list tells that there is none. A list is an answer: nobody else is asked.
+    /// `xclip` can answer a request for a PNG with text, so only the list tells
+    /// that there is none. A list is an answer: nobody else is asked.
     #[cfg(unix)]
     #[test]
     fn linux_takes_no_image_from_a_clipboard_that_lists_no_png() {

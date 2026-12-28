@@ -155,8 +155,8 @@ pub struct App {
     // ── input ──
     /// The composer buffer and cursor (see [`composer::Composer`]).
     composer: Composer,
-    /// The images pasted since the last message that have no file yet. A
-    /// message that names the path of one has its file written first, also
+    /// The images pasted since the last message that are sent as the path of a
+    /// copy. A message that names that path has the copy written first, also
     /// when the path came back from the external editor as plain text.
     unsent_images: Vec<SessionImage>,
     /// First composer row on screen, once the text outgrows the visible rows.

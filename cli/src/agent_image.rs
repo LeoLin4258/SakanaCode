@@ -2,8 +2,9 @@
 //!
 //! The model gets the path of an image as text, and opens the file with the
 //! `read_image` tool. `core` drops what the tool read when the image breaks one
-//! of its rules, and tells only the model. So an image is checked against the
-//! same rules here, before the composer shows a marker for it.
+//! of its rules, and the chat still shows the call as a success. So an image is
+//! checked against the same rules here, before the composer shows a marker for
+//! it.
 
 use std::fmt;
 use std::io::Read;
@@ -15,9 +16,9 @@ use sakanacode_core::tools::media::{self, Reject};
 
 use crate::pathutils::open_regular;
 
-/// The longest image that is checked. A longer one is refused unread.
-// This only keeps a huge file out of memory. It refuses no image that the agent
-// can open: the limit of `core` is far below. The CLI cannot name that limit,
+/// The longest image that is checked. A longer one is refused for its length.
+// This keeps a huge file out of memory. It refuses no image that the agent can
+// open: the limit of `core` is far below. The CLI cannot name that limit,
 // `constants::tool::image::MAX_DECODED_BYTES`, because it is private to `core`.
 const MAX_CHECKED_BYTES: u64 = 32 * MIB;
 const MIB: u64 = 1024 * 1024;
@@ -25,7 +26,7 @@ const MIB: u64 = 1024 * 1024;
 /// How much of a file [`type_of`] looks at.
 const HEAD_BYTES: u64 = 12;
 
-/// An image that the agent's `read_image` tool opens and the model gets to see.
+/// An image that keeps the rules of `core` for what `read_image` returns.
 #[derive(Clone)]
 pub struct AgentImage {
     bytes: Vec<u8>,
@@ -46,6 +47,8 @@ impl fmt::Debug for AgentImage {
 
 impl AgentImage {
     /// Check that the agent can open the image `bytes`.
+    ///
+    /// The pixels are not decoded, so damage in them goes unnoticed.
     ///
     /// # Errors
     ///
@@ -189,7 +192,8 @@ pub(crate) mod fixture {
         let pixel = pixel.finish().unwrap();
 
         let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
-        // 8 bits a color, RGB, and the only values there are for the rest.
+        // 8 bits a color, RGB, the only compression and filter methods there
+        // are, and no interlacing.
         header.extend([8, 2, 0, 0, 0]);
 
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -274,7 +278,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("huge.png");
         std::fs::write(&path, fixture::png("a")).unwrap();
-        // A hole, so nothing of this size is on disk.
+        // Most file systems keep a hole here, not 2 GiB of zeros.
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_len(2048 * MIB).unwrap();
         assert!(is_image_file(&path));

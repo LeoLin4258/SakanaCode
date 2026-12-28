@@ -51,7 +51,7 @@ fn dir(session_id: &str) -> String {
 
 /// Write the files of `images` in the workspace `cwd`, all or none.
 ///
-/// A file that is there already stays as it is.
+/// A file that already holds its image stays as it is.
 ///
 /// # Errors
 ///
@@ -113,7 +113,7 @@ pub fn fork(cwd: &Path, source_id: &str, id: &str, text: &mut String) -> Result<
     }
     let images = match fs::read_dir(cwd.join(&from)) {
         Ok(images) => images,
-        // The text names nothing in the source either.
+        // The files are gone, so there is nothing to point the text at.
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e).with_context(|| format!("read {from}")),
     };

@@ -182,8 +182,8 @@ impl App {
             KeyCode::Char('v') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.request = Some(Request::PasteImage { quiet: false })
             }
-            // Cmd+V on macOS. Ghostty passes it on when the clipboard holds
-            // an image and no text.
+            // Cmd+V on macOS. Ghostty 1.3.1 and later pass it on when the
+            // clipboard holds an image and no text.
             KeyCode::Char('v')
                 if key.modifiers.contains(KeyModifiers::SUPER)
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
@@ -281,8 +281,8 @@ impl App {
     /// Put the pasted `text` into the draft. When it is nothing but paths of
     /// images, a marker stands for each.
     ///
-    /// The text stays text when the agent cannot open one of the images, and a
-    /// note says which and why.
+    /// The text stays text when [`AgentImage::read`] refuses one of the images,
+    /// and a note says which and why.
     ///
     /// A marker is sent as the path that was pasted, but for one case: when
     /// the permission mode does not let the agent read the file, it is sent as
@@ -346,7 +346,7 @@ impl App {
         self.note(format!("· {note}"));
     }
 
-    /// Keep `image` until a message names its path, and return the path.
+    /// Keep `image` until the next message is sent, and return its path.
     fn hold(&mut self, image: SessionImage) -> String {
         let path = image.path().to_owned();
         if self.unsent_images.iter().all(|held| held.path() != path) {
@@ -1095,8 +1095,8 @@ mod tests {
         app.op = Operation::Idle(None);
     }
 
-    /// A terminal hands over a dropped file by pasting its path. The session
-    /// gets what it would get for a paste of any other text.
+    /// A dropped file arrives as a paste of its path. The session gets what it
+    /// would get for a paste of any other text.
     #[tokio::test]
     async fn a_pasted_image_path_shows_as_a_marker_and_is_sent_as_pasted() {
         for (paste_of, shown) in [
@@ -1203,8 +1203,8 @@ mod tests {
         (write_files(folder.path()), folder)
     }
 
-    /// cmux and iTerm2 save a screenshot to the system's temp folder and paste
-    /// the path.
+    /// cmux, and iTerm2 from 3.7 on, can save a screenshot to the system's temp
+    /// folder and paste the path.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_image_that_the_agent_may_not_read_is_sent_as_the_path_of_a_copy() {
@@ -1564,8 +1564,8 @@ mod tests {
         }
     }
 
-    /// The user who pressed the terminal's paste key did not ask for an image,
-    /// and the terminal may have pasted text. A failed read is always told.
+    /// The user who pressed the terminal's paste key did not ask for an image.
+    /// A failed read is always told.
     #[tokio::test]
     async fn only_ctrl_v_notes_that_the_clipboard_holds_no_image() {
         let none = "· No image on the clipboard";
