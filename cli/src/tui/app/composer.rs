@@ -903,12 +903,6 @@ mod tests {
         Label(String, bool),
     }
 
-    impl Piece {
-        fn is(&self, test: impl Fn(char) -> bool) -> bool {
-            matches!(self, Piece::Char(c) if test(*c))
-        }
-    }
-
     /// A composer that is a plain list of pieces. Undo takes back a run of
     /// typing at once, and every other edit by itself.
     #[derive(Debug, Default)]
@@ -946,7 +940,7 @@ mod tests {
         }
 
         fn line(&self) -> Range<usize> {
-            let newline = |piece: &Piece| piece.is(|c| c == '\n');
+            let newline = |piece: &Piece| matches!(piece, Piece::Char('\n'));
             let (before, after) = self.pieces.split_at(self.cursor);
             let start = before.iter().rposition(newline).map_or(0, |i| i + 1);
             let end = after.iter().position(newline);

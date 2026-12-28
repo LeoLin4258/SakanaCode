@@ -502,20 +502,17 @@ mod tests {
         let cwd = tmp_dir("fork_images");
         let store = store_in(&cwd);
         let source = "0000000001000-aaaaaaaa";
-        let png = crate::agent_image::fixture::png("a");
-        let image = crate::agent_image::AgentImage::new(png.clone()).unwrap();
-        let image = session_images::SessionImage::new(source, image);
-        session_images::save(&cwd, &[&image]).unwrap();
-        let folder = cwd.join(image.path()).parent().unwrap().to_owned();
+        let image = image_of(&cwd, source, "a");
+        let folder = cwd.join(&image).parent().unwrap().to_owned();
         std::fs::write(folder.join("0123456789abcdef.png"), "in no message").unwrap();
         std::fs::write(folder.join("0123456789abcdef.1.partial"), "cut off").unwrap();
         std::fs::create_dir(folder.join("folder")).unwrap();
-        let text = format!("what is {}", image.path());
+        let text = format!("what is {image}");
         let lines = [message("user", &text), fixture::compaction(&text)];
         fixture::write(&cwd, source, &lines);
 
         let fork = fork_session(&store, &cwd, source).unwrap();
-        assert!(cwd.join(image.path()).exists(), "the source keeps its own");
+        assert!(cwd.join(&image).exists(), "the source keeps its own");
         transcript::remove_session_files(&cwd, source).unwrap();
 
         let records = transcript::read_records(&session_file_path(&cwd, &fork)).unwrap();
@@ -530,7 +527,8 @@ mod tests {
         assert_eq!(texts.len(), 2, "the message and its compacted copy");
         for text in texts {
             let path = text.strip_prefix("what is ").unwrap();
-            assert_eq!(std::fs::read(cwd.join(path)).unwrap(), png);
+            let copy = std::fs::read(cwd.join(path)).unwrap();
+            assert_eq!(copy, crate::agent_image::fixture::png("a"));
             let folder = cwd.join(path).parent().unwrap().to_owned();
             assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
         }
