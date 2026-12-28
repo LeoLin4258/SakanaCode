@@ -1261,8 +1261,11 @@ mod tests {
     async fn forty_image_paths_on_one_line_stay_text_and_none_is_read() {
         for content in [png("a"), png("a")[..20].to_vec()] {
             let (mut app, convo, ws) = mk_live_ws();
-            let folder = tempfile::Builder::new().prefix("").rand_bytes(3).tempdir();
-            let folder = folder.unwrap();
+            let folder = tempfile::Builder::new()
+                .prefix("")
+                .rand_bytes(3)
+                .tempdir()
+                .unwrap();
             let image = folder.path().join("a");
             std::fs::write(&image, content).unwrap();
             assert!(!app.agent_may_read(&image));
