@@ -170,7 +170,10 @@ fn text_key(ev: &CtEvent) -> Option<char> {
         return None;
     };
     match code {
-        KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+        KeyCode::Char(c)
+            if !modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+        {
             Some(*c)
         }
         KeyCode::Enter if modifiers.is_empty() => Some('\n'),
@@ -297,9 +300,16 @@ mod tests {
             regroup_fresh(burst),
             [CtEvent::Paste("one\ntwo".into()), key(KeyCode::Left)]
         );
-        // Ctrl and Alt chords are commands, not text.
-        let ctrl_c = CtEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
-        assert_eq!(text_key(&ctrl_c), None);
-        assert_eq!(regroup_fresh(vec![ctrl_c.clone()]), [ctrl_c]);
+        // Ctrl, Alt and Super chords are commands, not text, also right behind
+        // a paste.
+        for modifier in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SUPER,
+        ] {
+            let chord = CtEvent::Key(KeyEvent::new(KeyCode::Char('v'), modifier));
+            assert_eq!(text_key(&chord), None);
+            assert_eq!(regroup(vec![chord.clone()], true), [chord]);
+        }
     }
 }

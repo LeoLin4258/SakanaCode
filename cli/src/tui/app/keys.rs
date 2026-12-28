@@ -30,6 +30,7 @@ impl Edit {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let superkey = key.modifiers.contains(KeyModifiers::SUPER);
         // Windows reports AltGr, which types text, as Ctrl+Alt.
         let altgr = cfg!(windows) && ctrl && alt;
         Some(match key.code {
@@ -58,6 +59,8 @@ impl Edit {
             // chord everyone reaches for is free to mean what they expect.
             KeyCode::Char('z') if ctrl && !alt => Edit::Undo,
 
+            // The terminal's own paste key, see `on_key`.
+            KeyCode::Char('v') if superkey && !(ctrl || alt) => return None,
             KeyCode::Char(c) if altgr || !(ctrl || alt) => Edit::Insert(c),
             _ => return None,
         })
@@ -99,9 +102,9 @@ impl App {
                 // the composer's line break is `\n`.
                 let text = s.replace("\r\n", "\n").replace('\r', "\n");
                 if text.is_empty() {
-                    // What a terminal may send for a paste when the clipboard
-                    // holds an image and no text.
-                    self.request = Some(Request::PasteImage);
+                    // What some terminals send for their paste key when the
+                    // clipboard holds an image and no text.
+                    self.request = Some(Request::PasteImage { quiet: true });
                     return;
                 }
                 self.paste(&text);
@@ -177,7 +180,15 @@ impl App {
                 self.open_tool_view()
             }
             KeyCode::Char('v') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                self.request = Some(Request::PasteImage)
+                self.request = Some(Request::PasteImage { quiet: false })
+            }
+            // Cmd+V on macOS. Ghostty passes it on when the clipboard holds
+            // an image and no text.
+            KeyCode::Char('v')
+                if key.modifiers.contains(KeyModifiers::SUPER)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                self.request = Some(Request::PasteImage { quiet: true })
             }
             KeyCode::Char('r') if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.open_history_search()
@@ -314,8 +325,9 @@ impl App {
     }
 
     /// Take what a read of the clipboard found: an image that the agent can
-    /// open goes into the draft as a marker, and anything else is noted.
-    pub fn paste_image(&mut self, read: Result<Option<Vec<u8>>, String>) {
+    /// open goes into the draft as a marker, and anything else is noted. A
+    /// `quiet` read does not note that there is no image.
+    pub fn paste_image(&mut self, read: Result<Option<Vec<u8>>, String>, quiet: bool) {
         let note = match read {
             Ok(Some(bytes)) => match AgentImage::new(bytes) {
                 Ok(image) => {
@@ -326,6 +338,7 @@ impl App {
                 }
                 Err(why) => format!("The agent cannot open the image on the clipboard: {why}"),
             },
+            Ok(None) if quiet => return,
             Ok(None) => "No image on the clipboard".to_owned(),
             Err(reason) => reason,
         };
@@ -1517,35 +1530,73 @@ mod tests {
         assert_eq!(written(&ws), [path_of("a")]);
     }
 
+    /// What asks for the image on the clipboard: Ctrl+V, and the terminal's
+    /// own paste key, which arrives as Super+V or as an empty paste.
+    fn triggers() -> [CtEvent; 3] {
+        [
+            ctrl('v'),
+            kmod(KeyCode::Char('v'), KeyModifiers::SUPER),
+            CtEvent::Paste(String::new()),
+        ]
+    }
+
     #[tokio::test]
-    async fn a_clipboard_without_an_image_leaves_the_draft() {
-        for op in [
-            Operation::Idle(None),
-            Operation::Turn(TurnState::new("t".into())),
-        ] {
-            let mut app = mk();
-            app.op = op;
-            typ(&mut app, "look");
-            ctrl_v(&mut app, Ok(None));
-            ctrl_v(&mut app, Err("no display".to_owned()));
-            assert_eq!(notes(&app), ["· No image on the clipboard", "· no display"]);
-            assert_eq!(app.composer.text, "look");
+    async fn each_trigger_puts_the_clipboard_image_into_the_draft_and_types_nothing() {
+        for trigger in triggers() {
+            let (mut app, convo, ws) = mk_live_ws();
+            typ(&mut app, "see ");
+            read_clipboard(&mut app, trigger, Ok(Some(png("a"))));
+            assert_eq!(app.composer.text, "see [Image #1]");
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo).await, format!("see {}", path_of("a")));
+            assert_eq!(written(&ws), [path_of("a")]);
         }
     }
 
-    /// Ctrl+Alt+V reads nothing: Windows reports AltGr+V that way.
+    /// The user who pressed the terminal's paste key did not ask for an image,
+    /// and the terminal may have pasted text. A failed read is always told.
     #[tokio::test]
-    async fn ctrl_v_and_an_empty_paste_read_the_clipboard_in_the_composer_only() {
-        let mut app = mk();
-        app.on_term_event(kmod(
-            KeyCode::Char('v'),
-            KeyModifiers::CONTROL | KeyModifiers::ALT,
-        ));
-        paste(&mut app, "text");
-        assert_eq!(app.take_request(), None);
-        app.composer.reset();
+    async fn only_ctrl_v_notes_that_the_clipboard_holds_no_image() {
+        let none = "· No image on the clipboard";
+        for (trigger, on_none) in triggers().into_iter().zip([&[none][..], &[], &[]]) {
+            for op in [
+                Operation::Idle(None),
+                Operation::Turn(TurnState::new("t".into())),
+            ] {
+                let mut app = mk();
+                app.op = op;
+                typ(&mut app, "look");
+                read_clipboard(&mut app, trigger.clone(), Ok(None));
+                assert_eq!(notes(&app), on_none, "{trigger:?}");
+                read_clipboard(&mut app, trigger.clone(), Err("no display".to_owned()));
+                assert_eq!(notes(&app), [on_none, &["· no display"]].concat());
+                assert_eq!(app.composer.text, "look");
+            }
+        }
+    }
 
-        for event in [ctrl('v'), CtEvent::Paste(String::new())] {
+    #[tokio::test]
+    async fn the_clipboard_is_asked_for_in_the_composer_only() {
+        let mut app = mk();
+        // Windows reports AltGr+V as Ctrl+Alt+V. A paste of whitespace is one
+        // of text.
+        for event in [
+            kmod(
+                KeyCode::Char('v'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            ),
+            kmod(KeyCode::Char('v'), KeyModifiers::ALT | KeyModifiers::SUPER),
+            k(KeyCode::Char('v')),
+            CtEvent::Paste("text".to_owned()),
+            CtEvent::Paste(" ".to_owned()),
+            CtEvent::Paste("\r\n".to_owned()),
+        ] {
+            app.on_term_event(event.clone());
+            assert_eq!(app.take_request(), None, "{event:?}");
+        }
+
+        for event in triggers() {
+            app.composer.reset();
             app.on_term_event(ctrl('r'));
             assert!(app.history_search.is_some());
             app.on_term_event(event.clone());
@@ -1561,10 +1612,12 @@ mod tests {
             assert!(app.modal.is_some());
             app.on_term_event(event.clone());
             app.on_term_event(k(KeyCode::Esc));
-            assert_eq!(app.take_request(), None);
+            assert_eq!(app.take_request(), None, "{event:?}");
 
-            app.on_term_event(event);
-            assert_eq!(app.take_request(), Some(Request::PasteImage));
+            app.on_term_event(event.clone());
+            let asked = matches!(app.take_request(), Some(Request::PasteImage { .. }));
+            assert!(asked, "{event:?}");
+            assert!(app.composer.is_empty(), "{event:?}");
         }
     }
 

@@ -107,8 +107,8 @@ enum Flow {
 
 impl Runtime {
     const RESIZE_HOLD: Duration = Duration::from_millis(120);
-    /// A `Ctrl+V` this soon after a read of the clipboard ended is taken for
-    /// one pressed during it, and dropped.
+    /// A request to read the clipboard this soon after a read of it ended is
+    /// taken for a key pressed during that read, and dropped.
     const CLIPBOARD_GAP: Duration = Duration::from_millis(250);
 
     /// One frame: the Ctrl+O view on the alternate screen while it is open,
@@ -261,14 +261,14 @@ impl Runtime {
             Request::Resume => self.resume().await?,
             Request::Fork => self.fork().await?,
             Request::Edit(seed) => self.edit(&seed)?,
-            Request::PasteImage => {
+            Request::PasteImage { quiet } => {
                 // A read blocks this loop for up to its limit, and the keys
                 // pressed meanwhile wait in line. Each `Ctrl+V` among them
                 // would start the next read at once, and an `Esc` behind it
                 // would wait through that one too.
                 let last = self.clipboard_read_at;
                 if last.is_none_or(|at| at.elapsed() >= Self::CLIPBOARD_GAP) {
-                    self.app.paste_image(super::clipboard_image::read());
+                    self.app.paste_image(super::clipboard_image::read(), quiet);
                     self.clipboard_read_at = Some(std::time::Instant::now());
                 }
             }

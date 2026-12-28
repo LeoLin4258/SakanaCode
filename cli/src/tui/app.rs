@@ -73,8 +73,9 @@ pub enum Request {
     Fork,
     /// Suspend the TUI and open `$VISUAL` / `$EDITOR` on this draft.
     Edit(String),
-    /// Read the image on the system clipboard for the draft.
-    PasteImage,
+    /// Read the image on the system clipboard for the draft. A `quiet` read
+    /// that finds none says nothing.
+    PasteImage { quiet: bool },
     /// Fetch the quota for the `/usage` panel.
     Usage,
 }
@@ -643,12 +644,22 @@ pub(crate) mod test_support {
             app.on_term_event(k(KeyCode::Char(c)));
         }
     }
-    /// Press Ctrl+V and answer the read it asks for with `clipboard`, the
-    /// way `tui::run` does.
+    /// Send the event `trigger` and answer the read of the clipboard it asks
+    /// for with `clipboard`, the way `tui::run` does.
+    pub(crate) fn read_clipboard(
+        app: &mut App,
+        trigger: CtEvent,
+        clipboard: Result<Option<Vec<u8>>, String>,
+    ) {
+        app.on_term_event(trigger);
+        let Some(Request::PasteImage { quiet }) = app.take_request() else {
+            panic!("the clipboard was not asked for");
+        };
+        app.paste_image(clipboard, quiet);
+    }
+    /// [`read_clipboard`] with Ctrl+V.
     pub(crate) fn ctrl_v(app: &mut App, clipboard: Result<Option<Vec<u8>>, String>) {
-        app.on_term_event(ctrl('v'));
-        assert_eq!(app.take_request(), Some(Request::PasteImage));
-        app.paste_image(clipboard);
+        read_clipboard(app, ctrl('v'), clipboard);
     }
     /// The image markers on screen that are painted as chips, in order.
     pub(crate) fn image_chips(app: &mut App) -> Vec<String> {
