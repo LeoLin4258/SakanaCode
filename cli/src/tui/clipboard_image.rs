@@ -92,7 +92,7 @@ fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
+    bound(command, limit);
     let mut child = command.spawn()?;
     let output = output_by(&mut child, deadline);
     if output.is_err() {
@@ -108,6 +108,31 @@ fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
         let _ = child.wait();
     }
     output
+}
+
+/// Bound the time that the program of `command` can run.
+///
+/// It gets a process group of its own, which [`output_within`] stops, and an
+/// alarm that ends it soon after `limit` when the CLI is gone by then.
+#[cfg(unix)]
+fn bound(command: &mut Command, limit: Duration) {
+    use std::os::unix::process::CommandExt;
+
+    command.process_group(0);
+    // A second more than the limit, so that the CLI stops the program first and
+    // can say so.
+    let seconds = limit.as_secs_f64().ceil() as libc::c_uint + 1;
+    // The alarm stays through the `exec`, but a process that the program starts
+    // gets none. So the `cat` that `wl-paste` leaves the copying to can outlive
+    // the CLI.
+    // SAFETY: the closure runs between the `fork` and the `exec`, and calls
+    // nothing but `alarm`, which is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            libc::alarm(seconds);
+            Ok(())
+        });
+    }
 }
 
 /// The output of `child` once it exited, or an error at the `deadline`.
@@ -431,6 +456,21 @@ mod tests {
             let found = unsafe { libc::kill(pid as libc::pid_t, 0) };
             assert_eq!(found, -1, "{script}: {pid} was not reaped");
         }
+    }
+
+    /// Nobody stops it at the limit here, as when the CLI ended during the read.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_the_cli_left_behind_ends_after_the_limit() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let mut command = Command::new("sleep");
+        bound(command.arg("20"), SHORT);
+        let start = Instant::now();
+        let status = command.spawn().unwrap().wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGALRM), "{status}");
+        // Until then the CLI stops the program itself, and says so.
+        assert!(start.elapsed() >= SHORT + Duration::from_secs(1));
     }
 
     #[cfg(unix)]
