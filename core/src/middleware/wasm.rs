@@ -321,7 +321,11 @@ impl Impl {
 
         let event_json = serde_json::to_string(&envelope)
             .expect("MiddlewareEventEnvelope must always be serializable");
-        let module_state = Arc::new(Mutex::new(state.remove(module_id).unwrap_or(Value::Null)));
+        // The entry stays in place during the call, because the caller can drop
+        // this future before the module returns.
+        let module_state = Arc::new(Mutex::new(
+            state.get(module_id).cloned().unwrap_or(Value::Null),
+        ));
 
         let result = self
             .invoke_impl(
@@ -336,7 +340,9 @@ impl Impl {
             .lock()
             .expect("middleware module state poisoned")
             .clone();
-        if updated_state != Value::Null {
+        if updated_state == Value::Null {
+            state.remove(module_id);
+        } else {
             state.insert(module_id.to_owned(), updated_state);
         }
 
