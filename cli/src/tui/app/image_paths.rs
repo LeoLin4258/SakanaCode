@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use crate::agent_image::is_image_file;
 use crate::pathutils::normalize_path;
 
-/// The most paths in one paste that markers stand for. Every image that gets a
-/// marker is read whole.
+/// The most paths in one paste that markers stand for.
+// The UI waits while every image that gets a marker is read whole.
 const MAX_PATHS: usize = 10;
 
 /// A path in a pasted text.
@@ -31,7 +31,6 @@ struct PastedPath {
 /// Empty unless `text` is nothing but absolute paths, at most [`MAX_PATHS`],
 /// each of a file of a type that the agent opens as an image.
 pub(super) fn find(text: &str) -> Vec<(Range<usize>, PathBuf)> {
-    // Before any file is opened.
     if !is_few_paths(text) {
         return Vec::new();
     }

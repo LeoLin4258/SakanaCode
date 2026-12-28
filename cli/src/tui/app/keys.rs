@@ -287,8 +287,8 @@ impl App {
         }
     }
 
-    /// Put the pasted `text` into the draft. When it is nothing but paths of
-    /// images, and not too many of them, a marker stands for each.
+    /// Put the pasted `text` into the draft. A marker stands for each image that
+    /// [`image_paths::find`] finds in it.
     ///
     /// The text stays text when [`AgentImage::read`] refuses one of the images,
     /// and a note says which and why.
@@ -338,9 +338,10 @@ impl App {
         let real = self.cwd.canonicalize().and_then(|cwd| {
             let file = file.canonicalize()?;
             // `check_read` goes by the unresolved name of the home folder. A
-            // resolved path has another one when that folder is a symlink, and
-            // always on Windows, where it starts with `\\?\`. `core` takes the
-            // name from `dirs::home_dir`, on Unix the same lookup as this one.
+            // resolved path has another one when that folder is behind a
+            // symlink, and always on Windows, where it starts with `\\?\`.
+            // `core` takes the name from `dirs::home_dir`, on Unix the same
+            // lookup as this one.
             let file = match std::env::home_dir() {
                 Some(home) => by_name_of_home(file, &home),
                 None => file,
@@ -1251,8 +1252,8 @@ mod tests {
         }
     }
 
-    /// The same for a paste that is too short for a label. A read of the
-    /// damaged image would leave a note.
+    /// A read of the damaged image would leave a note, and a read of the other
+    /// one would hold a copy.
     #[cfg(unix)]
     #[tokio::test]
     async fn forty_image_paths_on_one_line_stay_text_and_none_is_read() {
@@ -1265,7 +1266,8 @@ mod tests {
             assert!(!app.agent_may_read(&image));
 
             let path = format!("{} ", image.display());
-            // Fewer where the temp folder has a long name, as on macOS.
+            // A longer paste would go in as a label. Where the temp folder has a
+            // long path, as on macOS, fewer than forty fit.
             let pasted = path.repeat(40.min(1000 / path.len()));
             assert!(pasted.len() > 10 * path.len(), "{pasted}");
             paste(&mut app, &pasted);
