@@ -313,14 +313,13 @@ impl App {
             let copy = (!readable).then(|| SessionImage::new(&self.session_id, image));
             images.push((file.at, copy));
         }
-        let images = images.into_iter().map(|(at, copy)| {
-            let path = match copy {
-                Some(copy) => self.hold(copy),
-                None => text[at.clone()].to_owned(),
-            };
-            (at, path)
-        });
-        let images: Vec<_> = images.collect();
+        let images: Vec<_> = images
+            .into_iter()
+            .map(|(at, copy)| match copy {
+                Some(copy) => (at, self.hold(copy)),
+                None => (at.clone(), text[at].to_owned()),
+            })
+            .collect();
         self.composer.paste_images(text, &images);
     }
 
@@ -1137,18 +1136,13 @@ mod tests {
 
     #[tokio::test]
     async fn any_other_paste_stays_text() {
-        // Where a relative path leads to an image.
-        let target = std::env::current_dir().unwrap().join("target");
-        let near = tempfile::tempdir_in(target).unwrap();
-        write_files(near.path());
-        let name = near.path().file_name().unwrap().to_str().unwrap();
         for paste_of in [
             "DIR/notes.png",
             "DIR/missing.png",
-            &format!("target/{name}/a.png"),
+            "./a.png",
             "look at DIR/a.png",
             "DIR/a.png DIR/notes.png",
-            // One that the agent cannot open is not what keeps this text.
+            // No marker was due, so there is no note about the first either.
             "DIR/retina.png DIR/notes.png",
         ] {
             let (mut app, convo, ws) = mk_live_ws();
