@@ -6,14 +6,18 @@
 //! relative to the workspace: such a path has no space to split it, and it
 //! holds after the session is relocated.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use sakanacode_core::transcript::{new_session_id, sessions_dir};
+use sakanacode_core::transcript::{is_valid_session_id, new_session_id, sessions_dir};
 
 use crate::agent_image::AgentImage;
+
+/// What the name of a session's folder of images has after the id.
+const DIR_SUFFIX: &str = ".images";
 
 /// How many hex digits of an image's SHA-256 name its file.
 const NAME_DIGITS: usize = 16;
@@ -46,7 +50,7 @@ impl SessionImage {
 /// The folder of a session's images, relative to the workspace.
 fn dir(session_id: &str) -> String {
     let sessions = sessions_dir(Path::new(""));
-    format!("{}/{session_id}.images", sessions.display())
+    format!("{}/{session_id}{DIR_SUFFIX}", sessions.display())
 }
 
 /// Write the files of `images` in the workspace `cwd`, all or none.
@@ -99,40 +103,61 @@ fn write_whole(file: &Path, bytes: &[u8]) -> Result<()> {
     Ok(written?)
 }
 
-/// Give `text`, copied from a message of the session `source_id` in the
-/// workspace `cwd`, its own copies of the images it names, in the session
-/// `id`, and point it at them.
+/// Give `text`, copied from a message of another session in the workspace
+/// `cwd`, its own copies of the images it names, in the session `id`, and point
+/// it at them.
+///
+/// The images can be those of any session: a prompt that `Up` brings back in a
+/// later session names the file of the earlier one.
 ///
 /// # Errors
 ///
-/// When the images of the source cannot be listed, or one that `text` names
+/// When the images of a session cannot be listed, or one that `text` names
 /// cannot be copied.
-pub fn fork(cwd: &Path, source_id: &str, id: &str, text: &mut String) -> Result<()> {
-    let (from, to) = (dir(source_id), dir(id));
-    if !text.contains(&from) {
-        return Ok(());
-    }
-    let images = match fs::read_dir(cwd.join(&from)) {
-        Ok(images) => images,
-        // The files are gone, so there is nothing to point the text at.
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e).with_context(|| format!("read {from}")),
-    };
-    // Each file is looked for in the text, since nothing in a sentence says
-    // where a path ends. What else is in the folder, such as the file of a
-    // write that was cut off, stays behind.
-    for image in images {
-        let image = image?;
-        let name = image.file_name();
-        let is_named = |name: &str| text.contains(&format!("{from}/{name}"));
-        if name.to_str().is_some_and(is_named) && image.file_type()?.is_file() {
-            fs::create_dir_all(cwd.join(&to))?;
-            fs::copy(image.path(), cwd.join(&to).join(&name))
-                .with_context(|| format!("copy {}", image.path().display()))?;
+pub fn fork(cwd: &Path, id: &str, text: &mut String) -> Result<()> {
+    let to = dir(id);
+    for from in dirs_named_in(text) {
+        let folder = cwd.join(&from);
+        // Without its files there is nothing to point the text at. A symlink is
+        // not followed: a repository can bring one that leads to private files,
+        // and a text that names them.
+        if !fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        let mut copies = Vec::new();
+        // Each file is looked for in the text, since nothing in a sentence says
+        // where a path ends. What else is in the folder, such as the file of a
+        // write that was cut off, stays behind.
+        for image in fs::read_dir(&folder).with_context(|| format!("read {from}"))? {
+            let image = image?;
+            let name = image.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let path = format!("{from}/{name}");
+            if text.contains(&path) && image.file_type()?.is_file() {
+                let copy = format!("{to}/{name}");
+                fs::create_dir_all(cwd.join(&to))?;
+                fs::copy(image.path(), cwd.join(&copy)).with_context(|| format!("copy {path}"))?;
+                copies.push((path, copy));
+            }
+        }
+        for (path, copy) in copies {
+            *text = text.replace(&path, &copy);
         }
     }
-    *text = text.replace(&format!("{from}/"), &format!("{to}/"));
     Ok(())
+}
+
+/// The folders of session images that `text` names, relative to the workspace.
+fn dirs_named_in(text: &str) -> BTreeSet<String> {
+    let sessions = format!("{}/", sessions_dir(Path::new("")).display());
+    text.split(&sessions)
+        .skip(1)
+        .filter_map(|rest| rest.split_once(DIR_SUFFIX))
+        .filter(|(id, _)| is_valid_session_id(id))
+        .map(|(id, _)| dir(id))
+        .collect()
 }
 
 #[cfg(test)]

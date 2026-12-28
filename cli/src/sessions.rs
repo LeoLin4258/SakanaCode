@@ -153,7 +153,7 @@ pub fn fork_session(store: &SessionStore, cwd: &Path, source_id: &str) -> Result
             for message in messages {
                 attachments::fork(cwd, source_id, cwd, &id, message)?;
                 if let Some(text) = &mut message.content {
-                    session_images::fork(cwd, source_id, &id, text)?;
+                    session_images::fork(cwd, &id, text)?;
                 }
             }
         }
@@ -534,6 +534,123 @@ mod tests {
             let folder = cwd.join(path).parent().unwrap().to_owned();
             assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
         }
+
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    /// Write the image `png(tag)` for the session `id` and return its path.
+    fn image_of(cwd: &Path, id: &str, tag: &str) -> String {
+        let png = crate::agent_image::fixture::png(tag);
+        let image = crate::agent_image::AgentImage::new(png).unwrap();
+        let image = session_images::SessionImage::new(id, image);
+        session_images::save(cwd, &[&image]).unwrap();
+        image.path().to_owned()
+    }
+
+    /// The texts of the messages of the session `id`, in order.
+    fn texts_of(cwd: &Path, id: &str) -> Vec<String> {
+        let records = transcript::read_records(&session_file_path(cwd, id)).unwrap();
+        let texts = records.into_iter().filter_map(|record| match record {
+            Record::Message { message, .. } => message.content,
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    /// `Up` in a later session brings back the path of a copy that belongs to
+    /// an earlier one.
+    #[test]
+    fn a_fork_gets_its_own_copy_of_an_image_of_another_session() {
+        let cwd = tmp_dir("fork_images_of_others");
+        let store = store_in(&cwd);
+        let (earlier, source) = ("0000000001000-aaaaaaaa", "0000000002000-bbbbbbbb");
+        let theirs = image_of(&cwd, earlier, "a");
+        let own = image_of(&cwd, source, "b");
+        image_of(&cwd, earlier, "in no message");
+        // What names no image stays as it is.
+        let rest =
+            format!("and .sakana/sessions/{earlier}.images/ or .sakana/sessions/../x.images/y");
+        let lines = [
+            message("user", &format!("what is {theirs}")),
+            message("user", &format!("{own} {theirs} {rest}")),
+        ];
+        fixture::write(&cwd, source, &lines);
+
+        let fork = fork_session(&store, &cwd, source).unwrap();
+        for id in [earlier, source] {
+            transcript::remove_session_files(&cwd, id).unwrap();
+        }
+        let theirs = theirs.replace(earlier, &fork);
+        let own = own.replace(source, &fork);
+        assert_eq!(
+            texts_of(&cwd, &fork),
+            [
+                format!("what is {theirs}"),
+                format!("{own} {theirs} {rest}")
+            ]
+        );
+        for (path, tag) in [(&theirs, "a"), (&own, "b")] {
+            let copy = std::fs::read(cwd.join(path)).unwrap();
+            assert_eq!(copy, crate::agent_image::fixture::png(tag));
+        }
+        let folder = cwd.join(&own).parent().unwrap().to_owned();
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2);
+
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    /// A repository can bring a link that leads to private files, and a text
+    /// that names them.
+    #[cfg(unix)]
+    #[test]
+    fn a_fork_copies_nothing_from_behind_a_link() {
+        use std::os::unix::fs::symlink;
+
+        let cwd = tmp_dir("fork_links");
+        let store = store_in(&cwd);
+        let source = "0000000001000-aaaaaaaa";
+        let key = cwd.join("private/key");
+        std::fs::create_dir(key.parent().unwrap()).unwrap();
+        std::fs::write(&key, "secret").unwrap();
+        let sessions = transcript::sessions_dir(&cwd);
+        std::fs::create_dir_all(sessions.join("b.images")).unwrap();
+        symlink(key.parent().unwrap(), sessions.join("a.images")).unwrap();
+        symlink(&key, sessions.join("b.images/key")).unwrap();
+        let text = ".sakana/sessions/a.images/key .sakana/sessions/b.images/key";
+        fixture::write(&cwd, source, &[message("user", text)]);
+
+        let fork = fork_session(&store, &cwd, source).unwrap();
+        assert_eq!(texts_of(&cwd, &fork), [text]);
+        assert!(!sessions.join(format!("{fork}.images")).exists());
+
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fork_that_cannot_copy_an_image_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let cwd = tmp_dir("fork_fails");
+        let store = store_in(&cwd);
+        let (earlier, source) = ("0000000001000-aaaaaaaa", "0000000002000-bbbbbbbb");
+        let own = image_of(&cwd, source, "a");
+        let theirs = image_of(&cwd, earlier, "b");
+        let closed = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(cwd.join(&theirs), closed).unwrap();
+        let lines = [message("user", &own), message("user", &theirs)];
+        fixture::write(&cwd, source, &lines);
+
+        let error = fork_session(&store, &cwd, source).unwrap_err();
+        assert!(format!("{error:#}").contains(&theirs), "{error:#}");
+        let left = std::fs::read_dir(transcript::sessions_dir(&cwd)).unwrap();
+        let mut left: Vec<_> = left
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let [images, transcript] = ["images", "jsonl"].map(|end| format!("{source}.{end}"));
+        assert_eq!(left, [format!("{earlier}.images"), images, transcript]);
+        assert_eq!(store.list(Some(&cwd)).unwrap().len(), 0);
 
         let _ = std::fs::remove_dir_all(&cwd);
     }
