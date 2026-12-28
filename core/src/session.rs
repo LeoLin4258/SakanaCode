@@ -1398,6 +1398,18 @@ impl Session {
         Ok(reply_msg)
     }
 
+    /// Record a call that an interrupt kept from running.
+    ///
+    /// Returns the output and exit code that [`Session::call_tool`] reports for
+    /// it.
+    pub(crate) fn abort_tool_call(&self, call_id: String) -> (String, Option<i32>) {
+        // The CLI recognizes such a call by this exact text and the missing
+        // exit code.
+        let output = "tool call aborted".to_owned();
+        self.record(Message::tool_result(call_id, output.clone()));
+        (output, None)
+    }
+
     pub(crate) async fn call_tool(
         &self,
         id: &str,
@@ -1411,6 +1423,12 @@ impl Session {
             .await;
         if let Some(audit) = gate_audit {
             self.record_middleware(id, Some(call.id.clone()), audit);
+        }
+        // An interrupt outranks the verdict of the hooks. A hook that fails
+        // closed denies the call when the interrupt cuts its own check short,
+        // and the model would read that as a refusal.
+        if cancel.is_cancelled() {
+            return Ok(self.abort_tool_call(call.id));
         }
 
         log::info!(

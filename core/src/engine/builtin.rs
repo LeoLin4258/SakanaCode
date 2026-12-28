@@ -143,7 +143,7 @@ pub async fn run_turn(
         let cancelled = cancel.is_cancelled();
         let batch = calls.into_iter().map(|call| async move {
             if cancelled {
-                session.record(Message::tool_result(call.id, "tool call aborted"));
+                session.abort_tool_call(call.id);
             } else {
                 // A tool failure is already rendered into the result it records.
                 let _ = session.call_tool(id, call, cancel).await;
