@@ -128,8 +128,16 @@ impl Composer {
             for (i, grapheme) in line.grapheme_indices(true) {
                 let i = line_start + i;
                 let w = cols(grapheme);
+                // The first label that ends past this grapheme. Searched for,
+                // because one paste can bring hundreds of image labels.
+                let next = labels.partition_point(|l| l.end <= i);
+                let label = labels.get(next);
+                let edge = label.is_some_and(|l| l.start == i)
+                    || next
+                        .checked_sub(1)
+                        .is_some_and(|last| labels[last].end == i);
                 // A label wraps as one word, whatever touches it.
-                if i > row && labels.iter().any(|l| l.start == i || l.end == i) {
+                if i > row && edge {
                     word_break = Some(i);
                 }
                 if used + w > width && i > row {
@@ -145,7 +153,7 @@ impl Composer {
                 }
                 used += w;
                 if grapheme.chars().all(char::is_whitespace)
-                    && !labels.iter().any(|l| l.contains(&i))
+                    && !label.is_some_and(|l| l.contains(&i))
                 {
                     word_break = Some(i + grapheme.len());
                 }
@@ -267,11 +275,13 @@ impl Composer {
         self.coalescing = false;
     }
 
+    /// Insert `image` under the next image number.
     fn insert_image(&mut self, image: Pasted) {
         let images = self.count(|paste| !matches!(paste, Pasted::Text(_)));
         self.insert_label(format!("[Image #{}]", images + 1), image);
     }
 
+    /// Insert `label` at the cursor, standing for `paste`.
     fn insert_label(&mut self, label: String, paste: Pasted) {
         let at = self.cursor;
         self.insert(&label);

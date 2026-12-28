@@ -213,6 +213,7 @@ fn read_on(
     }
 }
 
+/// The notice for a read that failed for `reason`.
 fn could_not_read(reason: &str) -> String {
     format!("Could not read the clipboard: {reason}")
 }

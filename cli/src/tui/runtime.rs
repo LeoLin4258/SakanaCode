@@ -51,7 +51,7 @@ struct Runtime {
     update_rx: Option<mpsc::Receiver<crate::update::Status>>,
     /// The answer to a `/usage` in flight.
     quota_rx: Option<oneshot::Receiver<Quota>>,
-    /// When the last read of the clipboard for `Ctrl+V` ended.
+    /// When the last read of the clipboard for an image ended.
     clipboard_read_at: Option<std::time::Instant>,
     tick: tokio::time::Interval,
     /// Interactive drag-resize delivers a burst of Resize events, and every
