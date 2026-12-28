@@ -626,7 +626,7 @@ mod tests {
     #[tokio::test]
     async fn a_queued_command_lands_as_a_command() {
         let mut app = mk();
-        app.set_ext_cmds(vec![ext_cmd("deploy")]);
+        app.set_ext_cmds(vec![middleware_command("deploy")]);
         for text in ["first", "/deploy now", "plain"] {
             typ(&mut app, text);
             app.on_term_event(k(KeyCode::Enter));

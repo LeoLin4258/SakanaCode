@@ -1244,43 +1244,23 @@ mod tests {
     /// failed one stays plain: the id may be no skill at all.
     #[tokio::test]
     async fn a_skill_read_names_its_skill() {
-        let mut app = mk();
-        app.on_core_event(ev("s", EventMsg::TurnStarted));
-        let begin = |args: &str| {
-            ev(
-                "s",
-                EventMsg::ToolCallBegin {
-                    call_id: "c1".into(),
-                    tool: "read_skill".into(),
-                    args: args.into(),
-                },
-            )
-        };
-        let end = |exit_code| {
-            ev(
-                "s",
-                EventMsg::ToolCallEnd {
-                    call_id: "c1".into(),
-                    output: String::new(),
-                    exit_code: Some(exit_code),
-                    images: Vec::new(),
-                },
-            )
-        };
+        let mut app = mk_turn(Verbosity::Normal);
         let row = |lines: &[Line]| flat(lines).into_iter().find(|r| r.contains("Read skill"));
 
-        app.on_core_event(begin(r#"{"id":"poteto-mode"}"#));
+        let skill = serde_json::json!({ "id": "poteto-mode" });
+        begin(&mut app, "c1", "read_skill", skill);
         let running = app.live_lines_capped(80, usize::MAX);
         assert_eq!(row(&running).unwrap(), "○ Read skill  poteto-mode");
         assert_eq!(in_skill_color(&running), ["  poteto-mode"]);
 
-        app.on_core_event(end(0));
+        end(&mut app, "c1", "", 0);
         let done = app.take_unflushed_lines(80);
         assert_eq!(row(&done).unwrap(), "● Read skill  poteto-mode  <0.1s");
         assert_eq!(in_skill_color(&done), ["  poteto-mode"]);
 
-        app.on_core_event(begin(r#"{"skill_id":"nope"}"#));
-        app.on_core_event(end(1));
+        let unknown = serde_json::json!({ "skill_id": "nope" });
+        begin(&mut app, "c2", "read_skill", unknown);
+        end(&mut app, "c2", "", 1);
         let failed = app.take_unflushed_lines(80);
         assert_eq!(row(&failed).unwrap(), "● Read skill  failed  nope  <0.1s");
         assert!(in_skill_color(&failed).is_empty());
@@ -1467,7 +1447,7 @@ mod tests {
     #[tokio::test]
     async fn a_submitted_command_marks_its_name() {
         let mut app = mk();
-        app.set_ext_cmds(vec![ext_cmd("deploy")]);
+        app.set_ext_cmds(vec![middleware_command("deploy")]);
         typ(&mut app, "/deploy now");
         app.on_term_event(k(crossterm::event::KeyCode::Enter));
         let (ink, skill) = (Some(theme::ink()), Some(theme::skill()));

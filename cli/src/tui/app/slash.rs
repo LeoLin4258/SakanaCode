@@ -462,16 +462,8 @@ pub(super) fn selected_name(buffer: &str, selected: usize, ext_cmds: &[ExtCmd]) 
 #[cfg(test)]
 mod tests {
     use super::super::op::{Operation, TurnState};
-    use super::super::test_support::mk;
+    use super::super::test_support::{middleware_command, mk};
     use super::*;
-
-    fn middleware_command(name: &str) -> ExtCmd {
-        ExtCmd {
-            module_id: "@test/commands".to_string(),
-            name: name.to_string(),
-            descriptions: std::collections::HashMap::from([(String::new(), format!("Run {name}"))]),
-        }
-    }
 
     #[test]
     fn parses_the_command_name() {

@@ -505,7 +505,7 @@ mod tests {
     #[tokio::test]
     async fn the_composer_marks_a_registered_command() {
         let mut app = mk();
-        app.set_ext_cmds(vec![ext_cmd("deploy")]);
+        app.set_ext_cmds(vec![middleware_command("deploy")]);
         let (ink, skill) = (theme::ink(), theme::skill());
         let plain = |text: &str| vec![(text.to_string(), ink, false)];
         let name = |text: &str| (text.to_string(), skill, true);
@@ -539,7 +539,10 @@ mod tests {
     #[tokio::test]
     async fn the_composer_keeps_paste_labels_apart_from_the_command() {
         let mut app = mk();
-        app.set_ext_cmds(vec![ext_cmd("deploy"), ext_cmd("deploy[pasted")]);
+        app.set_ext_cmds(vec![
+            middleware_command("deploy"),
+            middleware_command("deploy[pasted"),
+        ]);
         let (ink, skill, muted) = (theme::ink(), theme::skill(), theme::muted());
         let run = |text: &str, fg, bold| (text.to_string(), fg, bold);
         let label = "[Pasted text #1 +11 lines]";
