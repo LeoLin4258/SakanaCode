@@ -99,9 +99,15 @@ impl App {
                     self.request = Some(Request::PasteImage);
                     return;
                 }
-                match image_paths::find(&text).as_slice() {
-                    [] => self.composer.paste(&text),
-                    images => self.composer.paste_image_paths(&text, images),
+                let found = image_paths::find(&text);
+                if found.is_empty() {
+                    self.composer.paste(&text);
+                } else {
+                    let images = found
+                        .into_iter()
+                        .map(|at| (at.clone(), text[at].to_owned()));
+                    self.composer
+                        .paste_images(&text, &images.collect::<Vec<_>>());
                 }
                 self.palette_selected = 0;
             }
@@ -271,7 +277,8 @@ impl App {
         match read {
             Ok(Some(png)) => {
                 let image = SessionImage::new(&self.session_id, png);
-                self.composer.paste_clipboard_image(image.path());
+                self.composer
+                    .paste_images("", &[(0..0, image.path().to_owned())]);
                 self.clipboard_images.push(image);
                 self.palette_selected = 0;
             }
