@@ -139,8 +139,7 @@ mod tests {
 
     /// What `text` holds where it names an image.
     fn found(text: &str) -> Vec<&str> {
-        let images = find(text).into_iter();
-        images.map(|(at, _)| &text[at]).collect()
+        find(text).into_iter().map(|(at, _)| &text[at]).collect()
     }
 
     #[test]

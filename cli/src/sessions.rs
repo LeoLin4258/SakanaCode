@@ -550,11 +550,13 @@ mod tests {
     /// The texts of the messages of the session `id`, in order.
     fn texts_of(cwd: &Path, id: &str) -> Vec<String> {
         let records = transcript::read_records(&session_file_path(cwd, id)).unwrap();
-        let texts = records.into_iter().filter_map(|record| match record {
-            Record::Message { message, .. } => message.content,
-            _ => None,
-        });
-        texts.collect()
+        records
+            .into_iter()
+            .filter_map(|record| match record {
+                Record::Message { message, .. } => message.content,
+                _ => None,
+            })
+            .collect()
     }
 
     /// `Up` in a later session brings back the path of a copy that belongs to
@@ -641,8 +643,8 @@ mod tests {
 
         let error = fork_session(&store, &cwd, source).unwrap_err();
         assert!(format!("{error:#}").contains(&theirs), "{error:#}");
-        let left = std::fs::read_dir(transcript::sessions_dir(&cwd)).unwrap();
-        let mut left: Vec<_> = left
+        let mut left: Vec<_> = std::fs::read_dir(transcript::sessions_dir(&cwd))
+            .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();

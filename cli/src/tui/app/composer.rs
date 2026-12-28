@@ -954,11 +954,14 @@ mod tests {
         }
 
         fn sent(&self) -> String {
-            let pieces = self.pieces.iter().map(|piece| match piece {
-                Piece::Char(c) => (c.to_string(), false),
-                Piece::Label(content, is_image) => (content.clone(), *is_image),
-            });
-            let pieces: Vec<_> = pieces.collect();
+            let pieces: Vec<_> = self
+                .pieces
+                .iter()
+                .map(|piece| match piece {
+                    Piece::Char(c) => (c.to_string(), false),
+                    Piece::Label(content, is_image) => (content.clone(), *is_image),
+                })
+                .collect();
             let mut sent = String::new();
             for (i, (content, is_image)) in pieces.iter().enumerate() {
                 sent.push_str(content);

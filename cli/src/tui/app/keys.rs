@@ -425,8 +425,11 @@ impl App {
     /// names, and drop the images it leaves out. When that fails, say why and
     /// return `false`: the message must not be sent.
     fn save_named_images(&mut self, text: &str) -> bool {
-        let images = self.unsent_images.iter();
-        let named: Vec<_> = images.filter(|i| text.contains(i.path())).collect();
+        let named: Vec<_> = self
+            .unsent_images
+            .iter()
+            .filter(|image| text.contains(image.path()))
+            .collect();
         if let Err(e) = session_images::save(&self.cwd, &named) {
             self.note(format!(
                 "· Message not sent, the pasted image could not be saved: {e:#}"
@@ -1096,8 +1099,9 @@ mod tests {
 
     /// The notes on screen, in order.
     fn notes(app: &App) -> Vec<&str> {
-        let blocks = app.transcript.blocks().iter();
-        blocks
+        app.transcript
+            .blocks()
+            .iter()
             .filter_map(|block| match block {
                 Block::Raw(text) => Some(text.as_str()),
                 _ => None,
