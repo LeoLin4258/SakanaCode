@@ -599,6 +599,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cwd);
     }
 
+    /// The copy is read-only like its source, so the second message cannot
+    /// write it again.
+    #[test]
+    fn a_fork_copies_a_read_only_image_that_two_messages_name() {
+        let cwd = tmp_dir("fork_read_only");
+        let store = store_in(&cwd);
+        let source = "0000000001000-aaaaaaaa";
+        let image = image_of(&cwd, source, "a");
+        let mut permissions = std::fs::metadata(cwd.join(&image)).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(cwd.join(&image), permissions).unwrap();
+        let lines = [message("user", &image), message("user", &image)];
+        fixture::write(&cwd, source, &lines);
+
+        let fork = fork_session(&store, &cwd, source).unwrap();
+        let copy = image.replace(source, &fork);
+        assert_eq!(texts_of(&cwd, &fork), [copy.as_str(), copy.as_str()]);
+        let copy = cwd.join(copy);
+        assert!(std::fs::metadata(&copy).unwrap().permissions().readonly());
+        let bytes = std::fs::read(copy).unwrap();
+        assert_eq!(bytes, crate::agent_image::fixture::png("a"));
+
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_fork_copies_nothing_from_behind_a_link() {

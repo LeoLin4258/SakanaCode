@@ -110,7 +110,8 @@ fn write_whole(file: &Path, bytes: &[u8]) -> Result<()> {
 /// Give the `text` of a forked message its own copies of the images it names.
 ///
 /// The images can be those of any session in the workspace `cwd`. The copies
-/// go to the session `id`, and `text` names them instead.
+/// go to the session `id`, and `text` names them instead. A copy that is there
+/// already is not made again.
 ///
 /// # Errors
 ///
@@ -139,9 +140,14 @@ pub fn fork(cwd: &Path, id: &str, text: &mut String) -> Result<()> {
             let path = format!("{from}/{name}");
             if text.contains(&path) && image.file_type()?.is_file() {
                 let copy = format!("{to}/{name}");
-                fs::create_dir_all(cwd.join(&to))?;
-                copy_regular(&image.path(), &cwd.join(&copy))
-                    .with_context(|| format!("copy {path}"))?;
+                let file = cwd.join(&copy);
+                // The folder is new with the fork and the name tells the
+                // content, so a file there is the copy that an earlier message
+                // got. Its permissions may not let it be written again.
+                if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+                    fs::create_dir_all(cwd.join(&to))?;
+                    copy_regular(&image.path(), &file).with_context(|| format!("copy {path}"))?;
+                }
                 copies.push((path, copy));
             }
         }
@@ -154,8 +160,8 @@ pub fn fork(cwd: &Path, id: &str, text: &mut String) -> Result<()> {
 
 /// Copy the regular file `from` to `to`, with its permissions.
 ///
-/// On Unix a symlink in place of `from` is an error, like anything else that
-/// is no regular file.
+/// A `to` that exists is an error. On Unix so is a symlink in place of `from`,
+/// like anything else that is no regular file.
 fn copy_regular(from: &Path, to: &Path) -> io::Result<()> {
     let mut options = fs::File::options();
     options.read(true);
@@ -174,7 +180,16 @@ fn copy_regular(from: &Path, to: &Path) -> io::Result<()> {
             "it is not a regular file",
         ));
     }
-    let mut to = fs::File::create(to)?;
+    let mut options = fs::File::options();
+    options.write(true).create_new(true);
+    // Whoever opens the copy before its permissions are set could read all of
+    // it later, so it starts with the mode of the source, less the umask.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(
+        &mut options,
+        std::os::unix::fs::MetadataExt::mode(&meta),
+    );
+    let mut to = options.open(to)?;
     to.set_permissions(meta.permissions())?;
     io::copy(&mut from, &mut to).map(drop)
 }
@@ -232,6 +247,19 @@ mod tests {
             let names = fs::read_dir(folder.parent().unwrap()).unwrap();
             assert_eq!(names.count(), 3, "no file of a write is left");
         }
+    }
+
+    /// Only a file is taken for the copy that an earlier message got.
+    #[test]
+    fn a_fork_fails_when_something_else_has_the_place_of_a_copy() {
+        let ws = tempfile::tempdir().unwrap();
+        let a = image(fixture::png("a"));
+        save(ws.path(), &[&a]).unwrap();
+        let copy = a.path().replace("/s.images/", "/t.images/");
+        fs::create_dir_all(ws.path().join(copy)).unwrap();
+
+        let error = fork(ws.path(), "t", &mut a.path().to_owned()).unwrap_err();
+        assert!(format!("{error:#}").contains(a.path()), "{error:#}");
     }
 
     #[cfg(unix)]
