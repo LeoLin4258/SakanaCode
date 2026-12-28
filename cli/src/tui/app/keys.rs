@@ -10,7 +10,7 @@ use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyMod
 use sakanacode_core::session::client::UserInputOptions;
 use sakanacode_core::transcript::new_session_id;
 
-use super::composer::{Composer, Edit};
+use super::composer::Edit;
 use super::modal::Panel;
 use super::op::{Operation, TurnState};
 use super::slash;
@@ -277,8 +277,7 @@ impl App {
     }
 
     /// Put the pasted `text` into the draft. When it is nothing but paths of
-    /// images, a marker stands for each, unless `text` is so large that one
-    /// label stands for all of it.
+    /// images, and not too many of them, a marker stands for each.
     ///
     /// The text stays text when [`AgentImage::read`] refuses one of the images,
     /// and a note says which and why.
@@ -288,11 +287,7 @@ impl App {
     /// of a copy, which is written with the message. The mode at the paste
     /// decides, and a later change of it does not.
     fn paste(&mut self, text: &str) {
-        let files = if Composer::is_large(text) {
-            Vec::new()
-        } else {
-            image_paths::find(text)
-        };
+        let files = image_paths::find(text);
         if files.is_empty() {
             self.composer.paste(text);
             return;
@@ -1150,22 +1145,73 @@ mod tests {
         }
     }
 
+    /// The markers of a paste of `count` images, each with `separator` after it.
+    fn markers(count: usize, separator: &str) -> String {
+        (1..=count)
+            .map(|n| format!("[Image #{n}]{separator}"))
+            .collect()
+    }
+
+    /// Nine images in a folder with a long name in `dir`, as their paths on one
+    /// line.
+    fn nine_long_paths(dir: &Path) -> String {
+        let dir = dir.join("screenshots-".repeat(10));
+        std::fs::create_dir(&dir).unwrap();
+        let mut line = String::new();
+        for n in 0..9 {
+            let path = dir.join(format!("{n}.png"));
+            std::fs::write(&path, png(&n.to_string())).unwrap();
+            line += &format!("{} ", path.display());
+        }
+        assert!(line.len() > 1000, "{line}");
+        line
+    }
+
     #[tokio::test]
     async fn a_paste_of_ten_image_paths_shows_a_marker_for_each() {
+        for (name, separator) in [("a.png", "\n"), ("my shot.png", "\n\n")] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let pasted = format!("{}/{name}{separator}", write_files(ws.path())).repeat(10);
+            paste(&mut app, &pasted);
+            assert_eq!(app.composer.text, markers(10, separator));
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo).await, pasted.trim());
+        }
+    }
+
+    #[tokio::test]
+    async fn nine_long_image_paths_on_one_line_show_a_marker_for_each() {
         let (mut app, convo, ws) = mk_live_ws();
-        let pasted = format!("{}/a.png\n", write_files(ws.path())).repeat(10);
+        let pasted = nine_long_paths(ws.path());
         paste(&mut app, &pasted);
-        let markers: String = (1..=10).map(|n| format!("[Image #{n}]\n")).collect();
-        assert_eq!(app.composer.text, markers);
+        assert_eq!(app.composer.text, markers(9, " "));
         app.on_term_event(k(KeyCode::Enter));
         assert_eq!(received(&convo).await, pasted.trim());
+        assert_eq!(written(&ws), [""; 0]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nine_long_paths_that_the_agent_may_not_read_are_sent_as_the_paths_of_copies() {
+        let (mut app, convo, ws) = mk_live_ws();
+        let (_, folder) = outside(&app);
+        paste(&mut app, &nine_long_paths(folder.path()));
+        assert_eq!(app.composer.text, markers(9, " "));
+        app.on_term_event(k(KeyCode::Enter));
+        let copies: Vec<_> = (0..9).map(|n| path_of(&n.to_string())).collect();
+        assert_eq!(received(&convo).await, copies.join(" "));
+        assert_eq!(written(&ws).len(), 9);
+        for (n, copy) in copies.iter().enumerate() {
+            let copy = std::fs::read(ws.path().join(copy)).unwrap();
+            assert_eq!(copy, png(&n.to_string()));
+        }
     }
 
     /// No file of such a paste is read: there is no note about the image that
     /// the agent cannot open, and no copy of the one that it may not read.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_large_paste_of_image_paths_goes_in_as_one_label_of_text() {
+    async fn a_large_paste_of_more_than_ten_image_paths_goes_in_as_one_label_of_text() {
         for (separator, count, last) in [
             ("\n", 10, "a.png"),
             ("\n", 10, "retina.png"),
@@ -1185,6 +1231,33 @@ mod tests {
             assert!(app.unsent_images.is_empty());
             app.on_term_event(k(KeyCode::Enter));
             assert_eq!(received(&convo).await, pasted);
+            assert_eq!(written(&ws), [""; 0]);
+        }
+    }
+
+    /// The same for a paste that is too short for a label. A read of the
+    /// damaged image would leave a note.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn forty_image_paths_on_one_line_stay_text_and_none_is_read() {
+        for content in [png("a"), png("a")[..20].to_vec()] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let folder = tempfile::Builder::new().prefix("").rand_bytes(3).tempdir();
+            let folder = folder.unwrap();
+            let image = folder.path().join("a");
+            std::fs::write(&image, content).unwrap();
+            assert!(!app.agent_may_read(&image));
+
+            let path = format!("{} ", image.display());
+            // Fewer where the temp folder has a long name, as on macOS.
+            let pasted = path.repeat(40.min(1000 / path.len()));
+            assert!(pasted.len() > 10 * path.len(), "{pasted}");
+            paste(&mut app, &pasted);
+            assert_eq!(app.composer.text, pasted);
+            assert_eq!(notes(&app), [""; 0]);
+            assert!(app.unsent_images.is_empty());
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo).await, pasted.trim());
             assert_eq!(written(&ws), [""; 0]);
         }
     }

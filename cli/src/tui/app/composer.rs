@@ -222,20 +222,15 @@ impl Composer {
         self.goal_col = None;
     }
 
-    /// Whether `text` is so large that a paste of it goes in as a label.
-    pub fn is_large(text: &str) -> bool {
-        text.chars().count() > PASTE_BLOCK_CHARS || text.lines().count() > PASTE_BLOCK_LINES
-    }
-
     /// Insert pasted text as its own undo step. A large paste goes in as a
     /// label that [`Composer::expanded`] turns back into the text.
     pub fn paste(&mut self, text: &str) {
+        let lines = text.lines().count();
+        let chars = text.chars().count();
         self.coalescing = false;
-        if !Self::is_large(text) {
+        if chars <= PASTE_BLOCK_CHARS && lines <= PASTE_BLOCK_LINES {
             self.insert(text);
         } else {
-            let lines = text.lines().count();
-            let chars = text.chars().count();
             let size = if lines > 1 {
                 format!("+{lines} lines")
             } else {

@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 use crate::agent_image::is_image_file;
 use crate::pathutils::normalize_path;
 
+/// The most paths in one paste that markers stand for. Every image that gets a
+/// marker is read whole.
+const MAX_PATHS: usize = 10;
+
 /// A path in a pasted text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PastedPath {
@@ -24,9 +28,13 @@ struct PastedPath {
 /// Each is the bytes of the text that it is written at, and its absolute path
 /// without `.` and `..`.
 ///
-/// Empty unless `text` is nothing but absolute paths, each of a file of a type
-/// that the agent opens as an image.
+/// Empty unless `text` is nothing but absolute paths, at most [`MAX_PATHS`],
+/// each of a file of a type that the agent opens as an image.
 pub(super) fn find(text: &str) -> Vec<(Range<usize>, PathBuf)> {
+    // Before any file is opened.
+    if !is_few_paths(text) {
+        return Vec::new();
+    }
     let mut images = Vec::new();
     let mut start = 0;
     for line in text.split('\n') {
@@ -44,6 +52,23 @@ pub(super) fn find(text: &str) -> Vec<(Range<usize>, PathBuf)> {
         start += line.len() + 1;
     }
     images
+}
+
+/// Whether `text` can be nothing but absolute paths, at most [`MAX_PATHS`],
+/// going by the text alone.
+fn is_few_paths(text: &str) -> bool {
+    let is_absolute = |pasted: &PastedPath| Path::new(&pasted.path).is_absolute();
+    let mut count = 0;
+    text.split('\n').all(|line| {
+        // Which reading holds is for the files to say, so the longest counts.
+        let most = readings(line, !cfg!(windows))
+            .iter()
+            .filter(|paths| paths.iter().all(is_absolute))
+            .map(Vec::len)
+            .max();
+        count += most.unwrap_or(0);
+        most.is_some() && count <= MAX_PATHS
+    })
 }
 
 /// Where `pasted` is written and the image file it names, or `None` unless it
