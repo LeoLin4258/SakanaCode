@@ -59,8 +59,8 @@ fn dir(session_id: &str) -> String {
 ///
 /// # Errors
 ///
-/// When a file cannot be written. The files that this call added are gone
-/// again, and those that were there before stay.
+/// When a file cannot be written. The files that this call put at new paths
+/// are gone again, and a path that was there before stays.
 pub fn save(cwd: &Path, images: &[&SessionImage]) -> Result<()> {
     let mut added = Vec::new();
     let saved = images.iter().try_for_each(|image| {
@@ -143,8 +143,7 @@ pub fn fork(cwd: &Path, id: &str, text: &mut String) -> Result<()> {
                 let copy = format!("{to}/{name}");
                 let file = cwd.join(&copy);
                 // The folder is new with the fork and the name tells the
-                // content, so a file there is the copy that an earlier message
-                // got. Its permissions may not let it be written again.
+                // content, so a file there is a copy that this fork has made.
                 if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
                     fs::create_dir_all(cwd.join(&to))?;
                     copy_regular(&image.path(), &file).with_context(|| format!("copy {path}"))?;
