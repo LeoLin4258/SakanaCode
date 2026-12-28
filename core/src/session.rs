@@ -159,6 +159,8 @@ pub struct Session {
     task_cancellation_token: Mutex<Option<CancellationToken>>,
     /// The latest foreground task, so a stopping session can wait for it.
     task: Mutex<Option<JoinHandle<()>>>,
+    /// Id of the latest turn that started, kept until its terminal event.
+    open_turn: Mutex<Option<String>>,
     /// Submit side used by foreground tasks to report completion back to the
     /// engine's fixed event-loop fiber.
     submitter: Option<client::Submitter>,
@@ -194,6 +196,7 @@ impl Session {
             transcript,
             task_cancellation_token: Mutex::new(None),
             task: Mutex::new(None),
+            open_turn: Mutex::new(None),
             submitter: None,
             queue: Mutex::new(Vec::new()),
             accepted: Mutex::new(VecDeque::new()),
@@ -266,6 +269,7 @@ impl Session {
             transcript,
             task_cancellation_token: Mutex::new(None),
             task: Mutex::new(None),
+            open_turn: Mutex::new(None),
             submitter: None,
             queue: Mutex::new(Vec::new()),
             accepted: Mutex::new(VecDeque::new()),
@@ -460,6 +464,14 @@ impl Session {
         {
             task.abort();
             let _ = task.await;
+            // A frontend waits for the turn's terminal event, and the task can
+            // no longer emit it. The `turn.cancel` hooks are left out, because
+            // one of them may be what outlasted the grace period.
+            let open_turn = self.open_turn.lock().unwrap().take();
+            if let Some(id) = open_turn {
+                self.emit_context_usage(&id);
+                self.emit(&id, EventMsg::TurnAborted);
+            }
         }
     }
 
@@ -969,6 +981,13 @@ impl Session {
 
     /// Emit an event with the supplied correlation id.
     pub(crate) fn emit(&self, id: &str, msg: EventMsg) {
+        // Recorded here and not where a task is spawned, because an `Error`
+        // under the same id can precede the turn's `TurnStarted`.
+        if msg == EventMsg::TurnStarted {
+            *self.open_turn.lock().unwrap() = Some(id.to_owned());
+        } else if msg.ends_turn() {
+            self.open_turn.lock().unwrap().take_if(|open| open == id);
+        }
         self.agent_state.emit(id, msg);
     }
 
