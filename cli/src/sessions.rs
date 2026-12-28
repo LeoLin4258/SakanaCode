@@ -636,6 +636,12 @@ mod tests {
         let theirs = image_of(&cwd, earlier, "b");
         let closed = std::fs::Permissions::from_mode(0o000);
         std::fs::set_permissions(cwd.join(&theirs), closed).unwrap();
+        // Root reads the file all the same, and the fork then has nothing to
+        // fail on.
+        if std::fs::read(cwd.join(&theirs)).is_ok() {
+            let _ = std::fs::remove_dir_all(&cwd);
+            return;
+        }
         let lines = [message("user", &own), message("user", &theirs)];
         fixture::write(&cwd, source, &lines);
 
