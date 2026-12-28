@@ -1036,8 +1036,7 @@ impl Session {
     /// Collecting middleware slash commands runs Wasm modules, so the
     /// conversation starts right away instead of waiting for it.
     fn spawn_agent_initialization(&self) {
-        let agent_state = self.agent_state();
-        tokio::spawn(async move { agent_state.initialize().await });
+        tokio::spawn(self.agent_state.initialize());
     }
 
     pub(crate) fn client(&self) -> LlmClient {
