@@ -10,7 +10,7 @@ use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyMod
 use sakanacode_core::session::client::UserInputOptions;
 use sakanacode_core::transcript::new_session_id;
 
-use super::composer::Edit;
+use super::composer::{Composer, Edit};
 use super::modal::Panel;
 use super::op::{Operation, TurnState};
 use super::slash;
@@ -277,7 +277,8 @@ impl App {
     }
 
     /// Put the pasted `text` into the draft. When it is nothing but paths of
-    /// images, a marker stands for each.
+    /// images, a marker stands for each, unless `text` is so large that one
+    /// label stands for all of it.
     ///
     /// The text stays text when [`AgentImage::read`] refuses one of the images,
     /// and a note says which and why.
@@ -287,7 +288,11 @@ impl App {
     /// the path of a copy, which is written with the message. The mode at the
     /// paste decides, and a later change of it does not.
     fn paste(&mut self, text: &str) {
-        let files = image_paths::find(text);
+        let files = if Composer::is_large(text) {
+            Vec::new()
+        } else {
+            image_paths::find(text)
+        };
         if files.is_empty() {
             self.composer.paste(text);
             return;
@@ -1141,17 +1146,43 @@ mod tests {
         }
     }
 
-    /// Also when the paste has more lines than one that goes in as a
-    /// `[Pasted text]` label.
     #[tokio::test]
-    async fn a_paste_of_many_image_paths_shows_a_marker_for_each() {
+    async fn a_paste_of_ten_image_paths_shows_a_marker_for_each() {
         let (mut app, convo, ws) = mk_live_ws();
-        let pasted = format!("{}/a.png\n", write_files(ws.path())).repeat(11);
+        let pasted = format!("{}/a.png\n", write_files(ws.path())).repeat(10);
         paste(&mut app, &pasted);
-        let markers: String = (1..=11).map(|n| format!("[Image #{n}]\n")).collect();
+        let markers: String = (1..=10).map(|n| format!("[Image #{n}]\n")).collect();
         assert_eq!(app.composer.text, markers);
         app.on_term_event(k(KeyCode::Enter));
         assert_eq!(received(&convo).await, pasted.trim());
+    }
+
+    /// No file of such a paste is read: there is no note about the image that
+    /// the agent cannot open, and no copy of the one that it may not read.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_large_paste_of_image_paths_goes_in_as_one_label_of_text() {
+        for (separator, count, last) in [
+            ("\n", 10, "a.png"),
+            ("\n", 10, "retina.png"),
+            (" ", 100, "a.png"),
+        ] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let (dir, _folder) = outside(&app);
+            let paths = format!("{dir}/a.png{separator}").repeat(count);
+            let pasted = format!("{paths}{dir}/{last}");
+            paste(&mut app, &pasted);
+            let size = match separator {
+                "\n" => "+11 lines".to_owned(),
+                _ => format!("{} chars", pasted.len()),
+            };
+            assert_eq!(app.composer.text, format!("[Pasted text #1 {size}]"));
+            assert_eq!(notes(&app), [""; 0]);
+            assert!(app.unsent_images.is_empty());
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo).await, pasted);
+            assert_eq!(written(&ws), [""; 0]);
+        }
     }
 
     #[tokio::test]
