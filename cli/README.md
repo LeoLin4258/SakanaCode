@@ -37,23 +37,30 @@ current workspace (`-C` / `--cwd <DIR>` overrides the workspace directory).
 
 Drop an image file on the terminal, or paste its path, and the composer shows
 `[Image #1]`. `Ctrl+V` does the same for an image on the clipboard, such as a
-screenshot. In a terminal that sends an empty paste when the clipboard holds
-only an image, its own paste key works too.
+screenshot. Delete the marker to leave the image out.
 
-The marker stands for a path. The model receives the path as text and opens the
-file with its `read_image` tool, which takes PNG, JPEG and WebP files of at most
-4 MiB. Delete the marker to leave the image out. A relative path, or a path
-pasted together with other words, stays text.
+The marker stands for the path of a file. The model receives the path as text,
+not the image, and the agent opens the file with its `read_image` tool, which
+takes PNG, JPEG and WebP. The path of any other file stays text, and so does a
+relative path or a path among other words. If the tool would refuse an image,
+for example because it has too many pixels, no marker shows and a note says why.
 
-An image from the clipboard is written to
-`.sakana/sessions/<session id>.images/` in the workspace when you send the
-message. It stays there as long as the session does, and a fork gets its own
-copy.
+A path is sent as you pasted it, with a space between it and a word that touches
+the marker. Two kinds of image are sent as the path of a copy: one from the
+clipboard, and one that the agent may not read where it is. In `workspace-write`
+and `read-only` that is a file outside the workspace and your home folder. The
+copy is written to `.sakana/sessions/<session id>.images/` in the workspace when
+you send the message. It stays there as long as the session does, and a fork
+gets its own.
 
-Reading the clipboard works on macOS and Linux only for now, for an image of at
-most 20 MiB. On Linux it needs `wl-paste` (from wl-clipboard, for Wayland) or
-`xclip` (for X11), and the image has to be on the clipboard as a PNG. A read
-that takes longer than 5 seconds is given up.
+The terminal's own paste key, such as `Cmd+V`, also reads an image on the
+clipboard if the terminal lets Sakana Code know about the key. On macOS,
+Terminal.app, kitty and WezTerm do not, so press `Ctrl+V` there.
+
+Reading the clipboard works on macOS and Linux only for now. On Linux it needs
+`wl-paste` (from wl-clipboard, for Wayland) or `xclip` (for X11), and the image
+has to be on the clipboard as a PNG. A read that takes longer than 5 seconds is
+given up.
 
 ### Slash commands
 

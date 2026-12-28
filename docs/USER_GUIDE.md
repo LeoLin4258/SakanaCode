@@ -282,7 +282,6 @@ All global flags can be used with interactive `sakana`, `sakana resume`, or head
 | `~/.sakana/config.toml` | User configuration (default model, `[runtime.client] web_search`, registered Wasm tool manifests) |
 | `~/.sakana/credentials.json` | Fallback credential file on Linux and unsigned source builds (`0600` permissions; signed macOS builds use macOS Keychain `sakanacode`) |
 | `<project>/.sakana/sessions/<id>.jsonl` | Conversation transcripts and event trajectories |
-| `<project>/.sakana/sessions/<id>.images/` | Images pasted from the clipboard into the CLI and sent |
 | `~/.sakana/skills/<name>/SKILL.md` | User-level skills loaded across all workspaces |
 | `~/.agents/skills/<name>/SKILL.md` | User-level skills shared with other agents |
 | `<project>/.sakana/skills/<name>/SKILL.md` | Project-level skills (override user skills of the same name) |

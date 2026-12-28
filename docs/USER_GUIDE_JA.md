@@ -282,7 +282,6 @@ cat prompt.txt | sakana exec -
 | `~/.sakana/config.toml` | ユーザー設定（デフォルトモデル、`[runtime.client] web_search`、Wasm ツール登録など） |
 | `~/.sakana/credentials.json` | Linux および未署名ビルドでの認証情報ファイル（`0600` 権限。署名済み macOS ビルドはキーチェーンを使用） |
 | `<project>/.sakana/sessions/<id>.jsonl` | 会話のログおよび実行イベント履歴 |
-| `<project>/.sakana/sessions/<id>.images/` | CLI でクリップボードから貼り付けて送信した画像 |
 | `~/.sakana/skills/<name>/SKILL.md` | 全ワークスペースで読み込まれるユーザー共通スキル |
 | `~/.agents/skills/<name>/SKILL.md` | 他のエージェントとも共有できるユーザー共通スキル |
 | `<project>/.sakana/skills/<name>/SKILL.md` | プロジェクト個別スキル（同名のユーザースキルより優先） |
