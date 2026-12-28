@@ -1014,12 +1014,6 @@ mod tests {
             .collect()
     }
 
-    /// Stop the running turn, so that the next message starts its own.
-    fn stop(app: &mut App) {
-        app.on_term_event(k(KeyCode::Esc));
-        app.op = Operation::Idle(None);
-    }
-
     /// A dropped file arrives as a paste of its path.
     #[tokio::test]
     async fn the_pasted_path_of_an_image_is_text_like_any_other() {
@@ -1305,7 +1299,8 @@ mod tests {
         app.on_term_event(k(KeyCode::Enter));
         let sent = format!("see {}", path_of("a"));
         assert_eq!(received(&convo).await, sent);
-        stop(&mut app);
+        app.on_term_event(k(KeyCode::Esc));
+        app.op = Operation::Idle(None);
 
         app.on_term_event(k(KeyCode::Up));
         assert_eq!(app.composer.text, sent);
