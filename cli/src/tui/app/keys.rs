@@ -1194,6 +1194,7 @@ mod tests {
 
     /// Check that the message sent for [`paths_of_images`] names a copy of each
     /// image, and that the copies are in `ws`.
+    #[cfg(unix)]
     async fn assert_sent_as_copies(
         convo: &Conversation,
         ws: &tempfile::TempDir,
