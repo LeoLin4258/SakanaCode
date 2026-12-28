@@ -217,7 +217,7 @@ impl App {
         let ink = Style::default().fg(theme::ink());
         let found = self.history_match();
         // The parts that read apart from the typed text: a match's hit, or
-        // the draft's paste and image labels, which show as chips.
+        // the draft's paste labels, which show as chips.
         let (composer, marks, mark) = match &found {
             Some((entry, hit)) => (
                 entry,
@@ -451,15 +451,6 @@ mod tests {
         assert_eq!(rows.len(), 8);
         assert_eq!(rows.iter().filter(|r| r.contains("word")).count(), 2);
         assert!(rows[cursor.y as usize].starts_with("› word00"));
-    }
-
-    #[tokio::test]
-    async fn an_image_marker_paints_as_a_chip() {
-        let mut app = mk();
-        typ(&mut app, "[Image #7] ");
-        paste_png(&mut app, "chip");
-        assert_eq!(app.composer.text, "[Image #7] [Image #1]");
-        assert_eq!(image_chips(&mut app), ["[Image #1]"]);
     }
 
     /// A narrow terminal shortens the composer hint and the status line a

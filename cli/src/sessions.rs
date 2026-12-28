@@ -15,6 +15,8 @@ use sakanacode_core::session::store::{SessionRow, SessionStore};
 pub use sakanacode_core::transcript::PreviewLine;
 use sakanacode_core::transcript::{self, session_file_path, Record, TranscriptSummary};
 
+use crate::session_images;
+
 /// A session's name, or `None` when it was never named.
 pub fn read_name(store: &SessionStore, id: &str) -> Option<String> {
     store.get(id).ok().flatten().and_then(|row| row.name)
@@ -128,7 +130,8 @@ fn unique_match(
 
 /// Copy session `source_id` of `cwd` into a new session and return its id.
 /// Inputs still queued stay with the source, the copy gets its own attached
-/// files, and it is named after the source (see [`fork_name`]).
+/// files and pasted images, and it is named after the source (see
+/// [`fork_name`]).
 pub fn fork_session(store: &SessionStore, cwd: &Path, source_id: &str) -> Result<String> {
     // `attachments::fork` joins a kept file's path onto `cwd` again, which
     // only an absolute `cwd` survives; `-C project` gives a relative one.
@@ -139,6 +142,7 @@ pub fn fork_session(store: &SessionStore, cwd: &Path, source_id: &str) -> Result
     history.push(Record::queue(std::iter::empty::<&UserInputPayload>()));
     let id = transcript::new_session_id();
     let copied = (|| -> Result<()> {
+        session_images::fork(cwd, source_id, &id)?;
         for record in &mut history {
             // A resume rebuilds its history from the latest compaction, so
             // the messages kept there point at the copies too.
@@ -149,6 +153,9 @@ pub fn fork_session(store: &SessionStore, cwd: &Path, source_id: &str) -> Result
             };
             for message in messages {
                 attachments::fork(cwd, source_id, cwd, &id, message)?;
+                if let Some(text) = &mut message.content {
+                    *text = session_images::fork_paths(text, source_id, &id);
+                }
             }
         }
         // Renamed into place once whole: another process listing sessions
@@ -484,6 +491,41 @@ mod tests {
         for message in copied {
             let copy = attachments::resolve(&cwd, &fork, &message.attachments[0]).unwrap();
             assert_eq!(std::fs::read_to_string(copy).unwrap(), "notes");
+        }
+
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    /// A pasted image is named in the text alone. The fork gets a copy and
+    /// names it, so the source can go.
+    #[test]
+    fn a_fork_names_its_own_copy_of_a_pasted_image() {
+        let cwd = tmp_dir("fork_images");
+        let store = store_in(&cwd);
+        let source = "0000000001000-aaaaaaaa";
+        let image = session_images::SessionImage::new(source, b"png".to_vec());
+        session_images::save(&cwd, &[&image]).unwrap();
+        let text = format!("what is {}", image.path());
+        let lines = [message("user", &text), fixture::compaction(&text)];
+        fixture::write(&cwd, source, &lines);
+
+        let fork = fork_session(&store, &cwd, source).unwrap();
+        assert!(cwd.join(image.path()).exists(), "the source keeps its own");
+        transcript::remove_session_files(&cwd, source).unwrap();
+
+        let records = transcript::read_records(&session_file_path(&cwd, &fork)).unwrap();
+        let texts: Vec<_> = records
+            .iter()
+            .filter_map(|record| match record {
+                Record::Message { message, .. } => message.content.as_deref(),
+                Record::Compaction { replacement, .. } => replacement[0].content.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2, "the message and its compacted copy");
+        for text in texts {
+            let path = text.strip_prefix("what is ").unwrap();
+            assert_eq!(std::fs::read(cwd.join(path)).unwrap(), b"png");
         }
 
         let _ = std::fs::remove_dir_all(&cwd);

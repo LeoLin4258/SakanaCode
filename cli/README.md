@@ -35,32 +35,25 @@ current workspace (`-C` / `--cwd <DIR>` overrides the workspace directory).
 
 ### Images
 
-`Ctrl+V` attaches the image on the clipboard, such as a screenshot, when it is
-at most 20 MiB. The composer shows it as `[Image #1]`. Delete the marker to
-leave the image out. A pasted or dropped path stays text.
+Drop an image file on the terminal, or paste its path, and the composer shows
+`[Image #1]`. `Ctrl+V` does the same for an image on the clipboard, such as a
+screenshot. In a terminal that sends an empty paste when the clipboard holds
+only an image, its own paste key works too.
 
-The number names the image. You can type `[Image #1]` again to refer to the same
-image a second time. If you delete a marker, the numbers after it move down by
-one when the prompt is sent, in every place where they are written.
+The marker stands for a path. The model receives the path as text and opens the
+file with its `read_image` tool, which takes PNG, JPEG and WebP files of at most
+4 MiB. Delete the marker to leave the image out. A relative path, or a path
+pasted together with other words, stays text.
 
-This works on macOS and Linux only for now. On Linux it needs `wl-paste` (from
-wl-clipboard, for Wayland) or `xclip` (for X11), and the image has to be on the
-clipboard as a PNG. If reading the clipboard takes longer than 5 seconds,
-`Ctrl+V` gives up and says so.
+An image from the clipboard is written to
+`.sakana/sessions/<session id>.images/` in the workspace when you send the
+message. It stays there as long as the session does, and a fork gets its own
+copy.
 
-`Up`, `Down` and `Ctrl+R` bring back a prompt with its images until you quit
-Sakana Code. In a later run, or once an image's file is gone from `.sakana/`,
-the prompt comes back as text and its `[Image #1]` attaches nothing.
-
-The external editor (`Ctrl+G`) shows the markers as text. An image stays with
-the draft as long as its marker is there unchanged. After the editor, `Ctrl+Z`
-brings the draft back as it was, images included.
-
-Only the marker that `Ctrl+V` put there holds the image. Deleting it leaves the
-image out, and deleting a copy that you typed does not. If you add or remove
-copies of a marker in the external editor, the image can end up on another copy.
-
-A built-in slash command does not run while the draft holds an image.
+Reading the clipboard works on macOS and Linux only for now, for an image of at
+most 20 MiB. On Linux it needs `wl-paste` (from wl-clipboard, for Wayland) or
+`xclip` (for X11), and the image has to be on the clipboard as a PNG. A read
+that takes longer than 5 seconds is given up.
 
 ### Slash commands
 
@@ -94,7 +87,7 @@ Type `/` in the composer to open the command palette (`Up`/`Down` to select,
 | `Up` / `Down` | Move across lines in a multi-line draft, or recall previous / next prompt at the top/bottom edge |
 | `Ctrl+R` | Search earlier prompts for the text you type (`Ctrl+R` again for an older match, `Enter` to edit it in the composer, `Esc` to go back to your draft) |
 | `Shift+Tab` | Switch permission mode between `workspace-write` and `read-only` (from `full-access`, back to `workspace-write`) |
-| `Ctrl+V` | Attach the image on the clipboard (macOS and Linux only for now) |
+| `Ctrl+V` | Paste the image on the clipboard as `[Image #1]` (macOS and Linux only for now) |
 | `Ctrl+G` | Edit the current prompt in `$VISUAL` or `$EDITOR` |
 | `Ctrl+O` | Open the tool call view: every tool call this session, the selected one with its full command and output (`Esc` returns to the chat; the turn keeps running) |
 | `Ctrl+Z` | Undo the last composer edit |

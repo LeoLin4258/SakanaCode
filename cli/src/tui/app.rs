@@ -11,6 +11,7 @@ mod chrome;
 mod composer;
 mod events;
 mod history_search;
+mod image_paths;
 mod keys;
 mod modal;
 mod modes;
@@ -38,6 +39,7 @@ use super::fish;
 use super::session_picker;
 use super::status::Status;
 use crate::cli::PermissionMode;
+use crate::session_images::SessionImage;
 use crate::spawn::ClientSettings;
 use chrome::cwd_label;
 use composer::Composer;
@@ -71,7 +73,7 @@ pub enum Request {
     Fork,
     /// Suspend the TUI and open `$VISUAL` / `$EDITOR` on this draft.
     Edit(String),
-    /// Read the image on the system clipboard for the draft (Ctrl+V).
+    /// Read the image on the system clipboard for the draft.
     PasteImage,
     /// Fetch the quota for the `/usage` panel.
     Usage,
@@ -151,6 +153,10 @@ pub struct App {
     // ── input ──
     /// The composer buffer and cursor (see [`composer::Composer`]).
     composer: Composer,
+    /// The images pasted from the clipboard since the last message was sent.
+    /// A message that names the path of one has its file written first, also
+    /// when the path came back from the external editor as plain text.
+    clipboard_images: Vec<SessionImage>,
     /// First composer row on screen, once the text outgrows the visible rows.
     composer_top: usize,
     /// This workspace's past prompts and the `Up`/`Down` walk through them.
@@ -235,6 +241,7 @@ impl App {
             swim: fish::Swim::default(),
             last_width: 80,
             composer: Composer::new(),
+            clipboard_images: Vec::new(),
             composer_top: 0,
             should_quit: false,
             exit_armed: false,
@@ -531,7 +538,6 @@ pub(crate) mod test_support {
 
     pub(crate) use super::Request;
     use super::*;
-    use crate::tui::clipboard_image::Png;
     use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifiers};
     use sakanacode_core::agent::{AgentState, UiKind};
     use sakanacode_core::policy::Policy;
@@ -636,46 +642,17 @@ pub(crate) mod test_support {
             app.on_term_event(k(KeyCode::Char(c)));
         }
     }
-    /// A PNG as far as its header chunk, with `tag` after it to tell one from
-    /// another.
-    pub(crate) fn png(tag: &str) -> Png {
-        let header = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
-        Png::new([header.as_slice(), &[0; 17], tag.as_bytes()].concat()).unwrap()
+    /// The bytes of a PNG as far as they are looked at, with `tag` to tell one
+    /// from another.
+    pub(crate) fn png(tag: &str) -> Vec<u8> {
+        [b"\x89PNG\r\n\x1a\n", tag.as_bytes()].concat()
     }
     /// Press Ctrl+V and answer the read it asks for with `clipboard`, the
     /// way `tui::run` does.
-    pub(crate) fn ctrl_v(app: &mut App, clipboard: Result<Option<Png>, String>) {
+    pub(crate) fn ctrl_v(app: &mut App, clipboard: Result<Option<Vec<u8>>, String>) {
         app.on_term_event(ctrl('v'));
         assert_eq!(app.take_request(), Some(Request::PasteImage));
         app.paste_image(clipboard);
-    }
-    /// Press Ctrl+V with [`png`] of `tag` on the clipboard.
-    pub(crate) fn paste_png(app: &mut App, tag: &str) {
-        ctrl_v(app, Ok(Some(png(tag))));
-    }
-    /// The image markers on screen that are painted as chips, in order.
-    pub(crate) fn image_chips(app: &mut App) -> Vec<String> {
-        let area = ratatui::layout::Rect::new(0, 0, 80, app.tail_height(80, u16::MAX));
-        let mut buf = ratatui::buffer::Buffer::empty(area);
-        app.render_tail_into(&mut buf);
-        let muted = crate::tui::theme::muted();
-        let muted: String = buf
-            .content()
-            .iter()
-            .map(|cell| {
-                if cell.fg == muted {
-                    cell.symbol()
-                } else {
-                    "\n"
-                }
-            })
-            .collect();
-        muted
-            .lines()
-            .flat_map(|run| run.split_inclusive(']'))
-            .filter(|run| run.starts_with("[Image #"))
-            .map(str::to_owned)
-            .collect()
     }
     /// The in-flight submission id — tests outside the `app` module need it
     /// to address terminal events at the real turn.

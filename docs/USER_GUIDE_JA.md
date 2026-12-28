@@ -179,7 +179,7 @@ sakana resume --last --fork   # セッション（名前・ID・--last で指定
 | `Up` / `Down` | 複数行の下書き内を行移動（先頭・末尾で行移動するとプロンプト入力履歴を呼び出し） |
 | `Ctrl+R` | 入力した文字列を含む過去のプロンプトを検索（もう一度 `Ctrl+R` でさらに古い候補、`Enter` で入力欄に取り込んで編集、`Esc` で元の下書きに戻る） |
 | `Shift+Tab` | 権限モードを `workspace-write` と `read-only` で切り替え（`full-access` からは `workspace-write` に戻る） |
-| `Ctrl+V` | クリップボードの画像を添付（現在は macOS と Linux のみ） |
+| `Ctrl+V` | クリップボードの画像を貼り付け（現在は macOS と Linux のみ）。画像ファイルのパスを貼り付けたときやファイルをドロップしたときと同じく `[Image #1]` と表示され、モデルにはファイルのパスが文字として届く |
 | `Ctrl+G` | 現在の下書きを `$VISUAL` または `$EDITOR` で編集 |
 | `Ctrl+O` | ツール呼び出しビューを開く：このセッションのツール呼び出しを一覧表示し、選択中の呼び出しのコマンドと出力を全文表示（`Esc` でチャットに戻る。実行中のターンは止まらない） |
 | `Ctrl+Z` | 直前の入力を取り消す（Undo） |
@@ -282,6 +282,7 @@ cat prompt.txt | sakana exec -
 | `~/.sakana/config.toml` | ユーザー設定（デフォルトモデル、`[runtime.client] web_search`、Wasm ツール登録など） |
 | `~/.sakana/credentials.json` | Linux および未署名ビルドでの認証情報ファイル（`0600` 権限。署名済み macOS ビルドはキーチェーンを使用） |
 | `<project>/.sakana/sessions/<id>.jsonl` | 会話のログおよび実行イベント履歴 |
+| `<project>/.sakana/sessions/<id>.images/` | CLI でクリップボードから貼り付けて送信した画像 |
 | `~/.sakana/skills/<name>/SKILL.md` | 全ワークスペースで読み込まれるユーザー共通スキル |
 | `~/.agents/skills/<name>/SKILL.md` | 他のエージェントとも共有できるユーザー共通スキル |
 | `<project>/.sakana/skills/<name>/SKILL.md` | プロジェクト個別スキル（同名のユーザースキルより優先） |

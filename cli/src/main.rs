@@ -26,6 +26,7 @@ mod logger;
 mod module;
 mod prefs;
 mod promotion_credit;
+mod session_images;
 mod sessions;
 mod spawn;
 mod tui;

@@ -1,24 +1,13 @@
-//! The image on the system clipboard: read as a PNG, then kept with the
-//! session when its message is sent.
+//! The image on the system clipboard, read as a PNG.
 
-use std::fmt;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
-use sakanacode_core::attachments;
-use sakanacode_core::protocol::Attachment;
-use sakanacode_core::transcript::new_session_id;
-
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-// The start of the chunk every PNG begins with: 13 bytes of `IHDR`.
-const PNG_HEADER: &[u8] = b"\0\0\0\x0dIHDR";
 
 // How long reading the clipboard may take. A reader waits for the program that
 // owns the clipboard, which may hang, and the UI waits with it.
@@ -84,82 +73,24 @@ impl Failure {
     }
 }
 
-/// One image of a draft.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Image {
-    /// Read from the clipboard and not sent yet.
-    Pasted(Png),
-    /// The file a session kept of an image that was sent before.
-    Kept(PathBuf),
-}
-
-/// One still PNG image, held in memory. A clone shares the bytes.
-#[derive(Clone, PartialEq)]
-pub struct Png(Arc<[u8]>);
-
-impl Png {
-    /// Take `bytes` as a PNG image.
-    ///
-    /// # Errors
-    ///
-    /// When they are no PNG, are over [`MAX_IMAGE_BYTES`], or are an animated
-    /// PNG. The error is a notice for the user.
-    pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(format!(
-                "The image on the clipboard is larger than {} MiB",
-                MAX_IMAGE_BYTES / (1024 * 1024)
-            ));
-        }
-        let chunks = bytes
-            .strip_prefix(PNG_SIGNATURE)
-            .filter(|chunks| chunks.starts_with(PNG_HEADER))
-            .ok_or("The clipboard did not give a PNG image")?;
-        // `core` refuses an animated PNG from a tool too
-        // (`tools::media::validate`), and a session keeps what it was sent.
-        if is_animated(chunks) {
-            return Err(
-                "The image on the clipboard is an animated PNG, which cannot be sent".to_owned(),
-            );
-        }
-        Ok(Self(bytes.into()))
+/// `bytes`, when they are a PNG image within [`MAX_IMAGE_BYTES`]. The error is
+/// a notice for the user.
+fn checked_png(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "The image on the clipboard is larger than {} MiB",
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        ));
     }
-}
-
-/// Whether the chunks of a PNG hold an animation: an `acTL` chunk ahead of the
-/// image data.
-fn is_animated(mut chunks: &[u8]) -> bool {
-    // A chunk is the length of its data, its type, the data, and a checksum.
-    while let Some((head, rest)) = chunks.split_first_chunk::<8>() {
-        match &head[4..] {
-            b"acTL" => return true,
-            b"IDAT" => return false,
-            _ => {}
-        }
-        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
-        let Some(next) = rest.get(len.saturating_add(4)..) else {
-            return false;
-        };
-        chunks = next;
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err("The clipboard did not give a PNG image".to_owned());
     }
-    false
-}
-
-// By hand: a derived one would print every byte.
-impl fmt::Debug for Png {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Png({} bytes)", self.0.len())
-    }
-}
-
-/// Whether `file` still holds an image that can be sent.
-pub(super) fn is_kept(file: &Path) -> bool {
-    std::fs::read(file).is_ok_and(|bytes| Png::new(bytes).is_ok())
+    Ok(bytes)
 }
 
 /// The image on the system clipboard, or `None` when it holds none. The error
 /// is a notice for the user.
-pub(super) fn read() -> Result<Option<Png>, String> {
+pub(super) fn read() -> Result<Option<Vec<u8>>, String> {
     let deadline = Instant::now() + READ_LIMIT;
     read_on(std::env::consts::OS, |program, args| {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -241,12 +172,12 @@ fn read_aside(
 fn read_on(
     os: &str,
     mut run: impl FnMut(&str, &[&str]) -> io::Result<Output>,
-) -> Result<Option<Png>, String> {
+) -> Result<Option<Vec<u8>>, String> {
     let mut ask = |program: &str, args: &[&str]| stdout_of(run(program, args));
     match os {
         "macos" => match ask("osascript", &["-l", "JavaScript", "-e", SCRIPT]) {
             Ok(bytes) if bytes.is_empty() => Ok(None),
-            Ok(bytes) => Png::new(bytes).map(Some),
+            Ok(bytes) => checked_png(bytes).map(Some),
             Err(failure) => Err(could_not_read(&failure.notice("osascript"))),
         },
         "linux" => {
@@ -261,7 +192,7 @@ fn read_on(
                 });
                 match read {
                     Ok(None) => return Ok(None),
-                    Ok(Some(bytes)) => return Png::new(bytes).map(Some),
+                    Ok(Some(bytes)) => return checked_png(bytes).map(Some),
                     Err(Failure::Said(words))
                         if reader.nothing_copied.contains(&words.as_str()) =>
                     {
@@ -303,116 +234,29 @@ fn stdout_of(ran: io::Result<Output>) -> Result<Vec<u8>, Failure> {
     })
 }
 
-/// Keep `images` with the session, named `image-1.png`, `image-2.png`
-/// and so on in their order, and return the records of the copies. What it
-/// writes to the folder `temp` on the way is gone when it returns.
-pub(super) fn keep(
-    images: &[Image],
-    temp: &Path,
-    cwd: &Path,
-    session_id: &str,
-) -> Result<Vec<Attachment>> {
-    if images.is_empty() {
-        return Ok(Vec::new());
-    }
-    // `attachments::keep` takes files, and a pasted image is none yet.
-    let dir = Staging::create_new(temp.join(format!("sakana-clipboard-{}", new_session_id())))?;
-    let mut files = Vec::new();
-    for (i, image) in images.iter().enumerate() {
-        let name = format!("image-{}.png", i + 1);
-        let path = match image {
-            Image::Pasted(png) => {
-                let path = dir.0.join(&name);
-                std::fs::write(&path, &png.0)
-                    .with_context(|| format!("write {}", path.display()))?;
-                path
-            }
-            Image::Kept(file) => file.clone(),
-        };
-        files.push(Attachment {
-            name,
-            ..attachments::inspect(&path)?
-        });
-    }
-    attachments::keep(cwd, session_id, files)
-}
-
-/// The folder the images pass through on their way to the session, removed
-/// with its content on drop. On Unix only its owner can open it.
-#[derive(Debug)]
-struct Staging(PathBuf);
-
-impl Staging {
-    /// Create the folder at `path`, where nothing may exist yet.
-    fn create_new(path: PathBuf) -> Result<Self> {
-        #[cfg(unix)]
-        let made = {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new().mode(0o700).create(&path)
-        };
-        #[cfg(not(unix))]
-        let made = std::fs::create_dir(&path);
-        made.with_context(|| format!("create {}", path.display()))?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.0) {
-            log::warn!("could not remove {}: {e}", self.0.display());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::app::test_support::png;
     use super::*;
 
     #[test]
-    fn only_a_still_png_within_the_limit_is_taken() {
-        let header = [PNG_SIGNATURE, PNG_HEADER, &[0; 17]].concat();
+    fn only_a_png_within_the_limit_is_taken() {
         let of_len = |len: usize| {
-            let mut bytes = header.clone();
+            let mut bytes = PNG_SIGNATURE.to_vec();
             bytes.resize(len, 0);
             bytes
         };
-        assert!(Png::new(of_len(MAX_IMAGE_BYTES)).is_ok());
-        assert!(Png::new(of_len(MAX_IMAGE_BYTES + 1)).is_err());
-        for bytes in [
-            b"".as_slice(),
-            b"\x89PNG",
-            PNG_SIGNATURE,
-            b"\xff\xd8\xff\xe0",
-            b"GIF89a",
-        ] {
-            assert!(Png::new(bytes.to_vec()).is_err(), "{bytes:?}");
+        assert!(checked_png(of_len(MAX_IMAGE_BYTES)).is_ok());
+        assert!(checked_png(of_len(MAX_IMAGE_BYTES + 1)).is_err());
+        for bytes in [b"".as_slice(), b"\x89PNG", b"\xff\xd8\xff\xe0", b"GIF89a"] {
+            assert!(checked_png(bytes.to_vec()).is_err(), "{bytes:?}");
         }
-
-        let chunk = |kind: &[u8; 4], data: &[u8]| {
-            let len = (data.len() as u32).to_be_bytes();
-            [len.as_slice(), kind, data, &[0; 4]].concat()
-        };
-        let still = [
-            header.clone(),
-            chunk(b"pHYs", &[0; 9]),
-            chunk(b"IDAT", b"acTL"),
-        ]
-        .concat();
-        assert!(Png::new(still).is_ok());
-        let animated = [header, chunk(b"pHYs", &[0; 9]), chunk(b"acTL", &[0; 8])].concat();
-        assert_eq!(
-            Png::new(animated),
-            Err("The image on the clipboard is an animated PNG, which cannot be sent".to_owned())
-        );
     }
 
     /// A shell script that writes [`png`] of `tag`.
     #[cfg(unix)]
     fn puts_png(tag: &str) -> String {
-        let zeros = r"\000".repeat(17);
-        format!(r"printf '\211PNG\r\n\032\n\000\000\000\015IHDR{zeros}{tag}'")
+        format!(r"printf '\211PNG\r\n\032\n{tag}'")
     }
 
     #[cfg(unix)]
@@ -429,7 +273,10 @@ mod tests {
     /// [`HANGS`] runs out of time. Returns what was read, and the command
     /// lines that were asked.
     #[cfg(unix)]
-    fn read_with(os: &str, scripts: &[(&str, &str)]) -> (Result<Option<Png>, String>, Vec<String>) {
+    fn read_with(
+        os: &str,
+        scripts: &[(&str, &str)],
+    ) -> (Result<Option<Vec<u8>>, String>, Vec<String>) {
         let mut asked = Vec::new();
         let read = read_on(os, |program, args| {
             let line = [&[program], args].concat().join(" ");
@@ -651,51 +498,5 @@ mod tests {
             read_on("windows", |program, _| panic!("{program} was run")),
             Err("Pasting an image works on macOS and Linux only for now".to_owned())
         );
-    }
-
-    fn entries(dir: &Path) -> usize {
-        std::fs::read_dir(dir).unwrap().count()
-    }
-
-    #[test]
-    fn keeping_images_leaves_no_temporary_file() {
-        let temp = tempfile::tempdir().unwrap();
-        let images = [Image::Pasted(png("a")), Image::Pasted(png("b"))];
-
-        let ws = tempfile::tempdir().unwrap();
-        let kept = keep(&images, temp.path(), ws.path(), "s").unwrap();
-        let names: Vec<&str> = kept.iter().map(|file| file.name.as_str()).collect();
-        assert_eq!(names, ["image-1.png", "image-2.png"]);
-        assert_eq!(entries(temp.path()), 0);
-
-        let ws = tempfile::tempdir().unwrap();
-        std::fs::write(ws.path().join(".sakana"), "").unwrap();
-        assert!(keep(&images, temp.path(), ws.path(), "s").is_err());
-        assert_eq!(entries(temp.path()), 0);
-    }
-
-    #[test]
-    fn only_images_need_the_temporary_folder() {
-        let ws = tempfile::tempdir().unwrap();
-        let missing = ws.path().join("missing");
-        assert!(keep(&[Image::Pasted(png("a"))], &missing, ws.path(), "s").is_err());
-        assert_eq!(keep(&[], &missing, ws.path(), "s").unwrap(), []);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_staging_folder_is_new_and_closed_to_others() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("dir");
-        let dir = Staging::create_new(path.clone()).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-
-        assert!(Staging::create_new(path.clone()).is_err());
-        assert!(path.exists(), "the folder that was there first stays");
-        drop(dir);
-        assert!(!path.exists());
     }
 }

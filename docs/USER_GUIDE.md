@@ -179,7 +179,7 @@ Type `/` in the composer to open the command palette (`↑`/`↓` to select, `Ta
 | `Up` / `Down` | Move cursor across lines in a multi-line draft, or recall previous / next prompt at the top/bottom edge |
 | `Ctrl+R` | Search earlier prompts for the text you type (`Ctrl+R` again for an older match, `Enter` to edit it in the composer, `Esc` to go back to your draft) |
 | `Shift+Tab` | Switch permission mode between `workspace-write` and `read-only` (from `full-access`, back to `workspace-write`) |
-| `Ctrl+V` | Attach the image on the clipboard (macOS and Linux only for now) |
+| `Ctrl+V` | Paste the image on the clipboard (macOS and Linux only for now). It shows as `[Image #1]`, like the path of an image file that you paste or drop, and the model receives the path of the file as text |
 | `Ctrl+G` | Open the current draft in `$VISUAL` or `$EDITOR` |
 | `Ctrl+O` | Open the tool call view: every tool call this session, the selected one with its full command and output (`Esc` returns to the chat; the turn keeps running) |
 | `Ctrl+Z` | Undo the last composer edit |
@@ -282,6 +282,7 @@ All global flags can be used with interactive `sakana`, `sakana resume`, or head
 | `~/.sakana/config.toml` | User configuration (default model, `[runtime.client] web_search`, registered Wasm tool manifests) |
 | `~/.sakana/credentials.json` | Fallback credential file on Linux and unsigned source builds (`0600` permissions; signed macOS builds use macOS Keychain `sakanacode`) |
 | `<project>/.sakana/sessions/<id>.jsonl` | Conversation transcripts and event trajectories |
+| `<project>/.sakana/sessions/<id>.images/` | Images pasted from the clipboard into the CLI and sent |
 | `~/.sakana/skills/<name>/SKILL.md` | User-level skills loaded across all workspaces |
 | `~/.agents/skills/<name>/SKILL.md` | User-level skills shared with other agents |
 | `<project>/.sakana/skills/<name>/SKILL.md` | Project-level skills (override user skills of the same name) |
