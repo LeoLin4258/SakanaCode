@@ -12,6 +12,12 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use sakanacode_core::tools::media::{self, Reject};
 
+/// The longest image that is checked. A longer one is refused for its length.
+// This keeps a huge image from being encoded whole. It refuses no image that
+// the agent can open: the limit of `core` is far below. The CLI cannot name
+// that limit, `constants::tool::image::MAX_DECODED_BYTES`, because it is
+// private to `core`.
+const MAX_CHECKED_BYTES: usize = 32 * MIB;
 const MIB: usize = 1024 * 1024;
 
 /// An image that keeps the rules of `core` for what `read_image` returns.
@@ -42,12 +48,13 @@ impl AgentImage {
     ///
     /// Why it cannot, for a notice to the user.
     pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.len() > MAX_CHECKED_BYTES {
+            return Err(too_large(bytes.len()));
+        }
         let (mime, extension) = type_of(&bytes).ok_or("it is not a PNG, JPEG or WebP image")?;
         let valid = media::validate(&format!("data:{mime};base64,{}", BASE64.encode(&bytes)))
             .map_err(|reject| match reject {
-                Reject::TooLargeEncoded | Reject::TooLargeDecoded => {
-                    format!("{:.1} MiB is too large", bytes.len() as f64 / MIB as f64)
-                }
+                Reject::TooLargeEncoded | Reject::TooLargeDecoded => too_large(bytes.len()),
                 Reject::TooManyPixels { width, height } => {
                     format!("{width}x{height} is too many pixels")
                 }
@@ -95,6 +102,11 @@ fn type_of(head: &[u8]) -> Option<(&'static str, &'static str)> {
     } else {
         None
     }
+}
+
+/// The reason to refuse an image of `len` bytes for its size.
+fn too_large(len: usize) -> String {
+    format!("{:.1} MiB is too large", len as f64 / MIB as f64)
 }
 
 /// Images for tests across this crate.
@@ -210,6 +222,17 @@ mod tests {
             (Vec::new(), "it is not a PNG, JPEG or WebP image"),
         ] {
             assert_eq!(AgentImage::new(bytes).unwrap_err(), why);
+        }
+    }
+
+    /// The length is told before the type, so data of this length is refused
+    /// without being encoded.
+    #[test]
+    fn data_over_the_checked_length_is_refused_for_its_length() {
+        for head in [&fixture::png("a")[..], b"no image"] {
+            let mut bytes = head.to_vec();
+            bytes.resize(33 * MIB, 0);
+            assert_eq!(AgentImage::new(bytes).unwrap_err(), "33.0 MiB is too large");
         }
     }
 
