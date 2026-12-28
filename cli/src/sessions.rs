@@ -557,7 +557,7 @@ mod tests {
             .collect()
     }
 
-    /// `Up` in a later session brings back the path of a copy that belongs to
+    /// `Up` in a later session brings back the path of an image that belongs to
     /// an earlier one.
     #[test]
     fn a_fork_gets_its_own_copy_of_an_image_of_another_session() {
