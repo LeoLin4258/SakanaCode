@@ -284,9 +284,9 @@ impl App {
     /// and a note says which and why.
     ///
     /// A marker is sent as the path that was pasted, but for one case: when
-    /// the permission mode does not let the agent read the file, it is sent as
-    /// the path of a copy, which is written with the message. The mode at the
-    /// paste decides, and a later change of it does not.
+    /// [`Self::agent_may_read`] is `false` for the file, it is sent as the path
+    /// of a copy, which is written with the message. The mode at the paste
+    /// decides, and a later change of it does not.
     fn paste(&mut self, text: &str) {
         let files = if Composer::is_large(text) {
             Vec::new()

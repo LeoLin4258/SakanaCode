@@ -119,8 +119,8 @@ fn bound(command: &mut Command, limit: Duration) {
     use std::os::unix::process::CommandExt;
 
     command.process_group(0);
-    // A second more than the limit, so that the CLI stops the program first and
-    // can say so.
+    // At least a second more than the limit, so that the CLI stops the program
+    // first and can say so.
     let seconds = limit.as_secs_f64().ceil() as libc::c_uint + 1;
     // The alarm stays through the `exec`, but a process that the program starts
     // gets none. So the `cat` that `wl-paste` leaves the copying to can outlive

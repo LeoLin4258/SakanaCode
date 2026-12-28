@@ -19,8 +19,10 @@ struct PastedPath {
     path: String,
 }
 
-/// The image files that `text` names, in order: the bytes of the text that
-/// each is written at, and the file that the agent's tool opens for it.
+/// The image files that `text` names, in order.
+///
+/// Each is the bytes of the text that it is written at, and its absolute path
+/// without `.` and `..`.
 ///
 /// Empty unless `text` is nothing but absolute paths, each of a file of a type
 /// that the agent opens as an image.
@@ -48,7 +50,7 @@ pub(super) fn find(text: &str) -> Vec<(Range<usize>, PathBuf)> {
 /// is the absolute path of one.
 fn image(pasted: PastedPath) -> Option<(Range<usize>, PathBuf)> {
     // The agent's tool resolves a `..` by the text as well. Behind a symlink
-    // the system would open another file.
+    // the system may open another file.
     let file = normalize_path(Path::new(&pasted.path));
     // A relative path is more often a file to work on than a picture to look
     // at.
