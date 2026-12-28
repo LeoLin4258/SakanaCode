@@ -1,15 +1,13 @@
 //! The image files a paste names.
 //!
 //! A terminal hands over a dropped file by pasting its path, and each has its
-//! own way to write one: as it is, escaped or quoted for a shell, or as a
-//! `file://` URL.
+//! own way to write one: as it is, or escaped or quoted for a shell. A path
+//! copied by hand arrives the same way.
 
 use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
-
-use reqwest::Url;
+use std::path::Path;
 
 /// Where `text` names an image file, in order.
 ///
@@ -36,7 +34,7 @@ fn images_of_line(line: &str) -> Option<Vec<Range<usize>>> {
         .find_map(|words| {
             words
                 .into_iter()
-                .map(|word| is_image(&absolute_path(&word.text)?).then_some(word.range))
+                .map(|word| is_image(Path::new(&word.text)).then_some(word.range))
                 .collect()
         })
 }
@@ -97,27 +95,11 @@ fn shell_words(line: &str, escapes: bool) -> Option<Vec<Word>> {
     quote.is_none().then_some(words)
 }
 
-/// The absolute path `name` stands for: itself, or the path of a `file://`
-/// URL on this machine. `None` for a relative path.
-fn absolute_path(name: &str) -> Option<PathBuf> {
-    let path = if name.starts_with("file://") {
-        // Parsing drops a `localhost` host. A `?` or `#` is one the terminal
-        // left unencoded, and the path would stop short of it.
-        let url = Url::parse(name).ok()?;
-        if url.has_host() || url.query().is_some() || url.fragment().is_some() {
-            return None;
-        }
-        url.to_file_path().ok()?
-    } else {
-        PathBuf::from(name)
-    };
-    path.is_absolute().then_some(path)
-}
-
-/// Whether the file at `path` starts as a PNG, JPEG or WebP image does.
+/// Whether `path` is absolute and its file starts as a PNG, JPEG or WebP image
+/// does.
 fn is_image(path: &Path) -> bool {
     // Opening a FIFO would wait for its writer.
-    if !path.metadata().is_ok_and(|meta| meta.is_file()) {
+    if !path.is_absolute() || !path.metadata().is_ok_and(|meta| meta.is_file()) {
         return false;
     }
     let mut head = Vec::new();
@@ -164,14 +146,10 @@ mod tests {
     fn every_form_a_terminal_pastes_names_the_image() {
         let folder = folder();
         let dir = folder.path().display().to_string();
-        let url = Url::from_directory_path(folder.path()).unwrap();
-        let shot_url = "Screen%20Shot%20at%209.41.00%E2%80%AFPM.png";
         let mut paths = vec![
             format!("{dir}/{SHOT}"),
             format!("'{dir}/{SHOT}'"),
             format!("\"{dir}/{SHOT}\""),
-            format!("{url}{shot_url}"),
-            format!("{url}{shot_url}").replacen("file://", "file://localhost", 1),
             format!("{dir}/Bob's.png"),
             format!("{dir}/png.txt"),
             format!("{dir}/c.webp"),
@@ -216,9 +194,7 @@ mod tests {
             format!("{dir}/b.jpg\nand more"),
             format!("'{dir}/b.jpg"),
             format!("{dir}/b.jpg\\"),
-            format!("file://example.com{dir}/b.jpg"),
-            format!("file://{dir}/b.jpg#1"),
-            format!("https://example.com{dir}/b.jpg"),
+            format!("file://{dir}/b.jpg"),
         ];
         if cfg!(unix) {
             cases.push("/dev/zero".to_owned());

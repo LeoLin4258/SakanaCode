@@ -1003,7 +1003,6 @@ mod tests {
             ),
         ];
         if cfg!(unix) {
-            cases.push((format!("file://{dir}/my%20shot.png"), "[Image #1]"));
             cases.push((format!("{dir}/my\\ shot.png"), "[Image #1]"));
             cases.push((
                 format!("{dir}/my\\ shot.png {dir}/a.png"),

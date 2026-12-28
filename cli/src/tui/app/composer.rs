@@ -128,16 +128,8 @@ impl Composer {
             for (i, grapheme) in line.grapheme_indices(true) {
                 let i = line_start + i;
                 let w = cols(grapheme);
-                // The first label that ends past this grapheme. Searched for,
-                // because one paste can bring hundreds of image labels.
-                let next = labels.partition_point(|l| l.end <= i);
-                let label = labels.get(next);
-                let edge = label.is_some_and(|l| l.start == i)
-                    || next
-                        .checked_sub(1)
-                        .is_some_and(|last| labels[last].end == i);
-                // A label wraps as one word, whatever touches it.
-                if i > row && edge {
+                // A paste label wraps as one word, whatever touches it.
+                if i > row && labels.iter().any(|l| l.start == i || l.end == i) {
                     word_break = Some(i);
                 }
                 if used + w > width && i > row {
@@ -153,7 +145,7 @@ impl Composer {
                 }
                 used += w;
                 if grapheme.chars().all(char::is_whitespace)
-                    && !label.is_some_and(|l| l.contains(&i))
+                    && !labels.iter().any(|l| l.contains(&i))
                 {
                     word_break = Some(i + grapheme.len());
                 }

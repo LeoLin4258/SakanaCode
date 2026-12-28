@@ -6,9 +6,6 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
-const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-
 // How long reading the clipboard may take. A reader waits for the program that
 // owns the clipboard, which may hang, and the UI waits with it.
 const READ_LIMIT: Duration = Duration::from_secs(5);
@@ -73,23 +70,9 @@ impl Failure {
     }
 }
 
-/// `bytes`, when they are a PNG image within [`MAX_IMAGE_BYTES`]. The error is
-/// a notice for the user.
-fn checked_png(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    if bytes.len() > MAX_IMAGE_BYTES {
-        return Err(format!(
-            "The image on the clipboard is larger than {} MiB",
-            MAX_IMAGE_BYTES / (1024 * 1024)
-        ));
-    }
-    if !bytes.starts_with(PNG_SIGNATURE) {
-        return Err("The clipboard did not give a PNG image".to_owned());
-    }
-    Ok(bytes)
-}
-
-/// The image on the system clipboard, or `None` when it holds none. The error
-/// is a notice for the user.
+/// The image on the system clipboard, or `None` when it holds none. The bytes
+/// are what the reading program gave out, unchecked. The error is a notice for
+/// the user.
 pub(super) fn read() -> Result<Option<Vec<u8>>, String> {
     let deadline = Instant::now() + READ_LIMIT;
     read_on(std::env::consts::OS, |program, args| {
@@ -177,7 +160,7 @@ fn read_on(
     match os {
         "macos" => match ask("osascript", &["-l", "JavaScript", "-e", SCRIPT]) {
             Ok(bytes) if bytes.is_empty() => Ok(None),
-            Ok(bytes) => checked_png(bytes).map(Some),
+            Ok(bytes) => Ok(Some(bytes)),
             Err(failure) => Err(could_not_read(&failure.notice("osascript"))),
         },
         "linux" => {
@@ -191,8 +174,7 @@ fn read_on(
                     ask(reader.program, reader.fetch).map(Some)
                 });
                 match read {
-                    Ok(None) => return Ok(None),
-                    Ok(Some(bytes)) => return checked_png(bytes).map(Some),
+                    Ok(image) => return Ok(image),
                     Err(Failure::Said(words))
                         if reader.nothing_copied.contains(&words.as_str()) =>
                     {
@@ -237,29 +219,14 @@ fn stdout_of(ran: io::Result<Output>) -> Result<Vec<u8>, Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::app::test_support::png;
     use super::*;
 
-    #[test]
-    fn only_a_png_within_the_limit_is_taken() {
-        let of_len = |len: usize| {
-            let mut bytes = PNG_SIGNATURE.to_vec();
-            bytes.resize(len, 0);
-            bytes
-        };
-        assert!(checked_png(of_len(MAX_IMAGE_BYTES)).is_ok());
-        assert!(checked_png(of_len(MAX_IMAGE_BYTES + 1)).is_err());
-        for bytes in [b"".as_slice(), b"\x89PNG", b"\xff\xd8\xff\xe0", b"GIF89a"] {
-            assert!(checked_png(bytes.to_vec()).is_err(), "{bytes:?}");
-        }
-    }
-
-    /// A shell script that writes [`png`] of `tag`.
+    /// What the reading programs give out for an image here, and the script
+    /// that does it. No byte of it is text.
     #[cfg(unix)]
-    fn puts_png(tag: &str) -> String {
-        format!(r"printf '\211PNG\r\n\032\n{tag}'")
-    }
-
+    const IMAGE: &[u8] = b"\x89\xff\0\x1a";
+    #[cfg(unix)]
+    const PUTS_IMAGE: &str = r"printf '\211\377\000\032'";
     #[cfg(unix)]
     const HANGS: &str = "sleep 60";
     // The limit of a program that hangs, and of one that answers, which a busy
@@ -294,9 +261,8 @@ mod tests {
     #[test]
     fn what_osascript_puts_out_is_an_image_none_or_an_error() {
         let read = |script: &str| read_with("macos", &[("osascript -l JavaScript -e", script)]).0;
-        assert_eq!(read(&puts_png("shot")), Ok(Some(png("shot"))));
+        assert_eq!(read(PUTS_IMAGE), Ok(Some(IMAGE.to_vec())));
         assert_eq!(read("true"), Ok(None));
-        assert!(read("echo text").is_err());
         assert_eq!(
             read("echo ' no display ' >&2; exit 1"),
             Err("Could not read the clipboard: osascript: no display".to_owned())
@@ -320,18 +286,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn linux_takes_the_png_of_the_first_tool_that_answers() {
-        let shot = puts_png("shot");
         let listed = "printf 'TARGETS\nimage/png\n'";
         let no_display = "echo 'Failed to connect to a Wayland server' >&2; exit 1";
 
         let both = [
             (WL_LIST, "echo image/png"),
-            (WL_FETCH, &shot),
+            (WL_FETCH, PUTS_IMAGE),
             (X_LIST, "echo image/png"),
             (X_FETCH, "echo other"),
         ];
         let (read, asked) = read_with("linux", &both);
-        assert_eq!(read, Ok(Some(png("shot"))));
+        assert_eq!(read, Ok(Some(IMAGE.to_vec())));
         assert_eq!(asked, [WL_LIST, WL_FETCH]);
 
         // Not installed, or no Wayland, or no answer to the second question.
@@ -340,9 +305,9 @@ mod tests {
             &[(WL_LIST, no_display)],
             &[(WL_LIST, "echo image/png"), (WL_FETCH, "exit 1")],
         ] {
-            let scripts = [wayland, &[(X_LIST, listed), (X_FETCH, &shot)]].concat();
+            let scripts = [wayland, &[(X_LIST, listed), (X_FETCH, PUTS_IMAGE)]].concat();
             let (read, asked) = read_with("linux", &scripts);
-            assert_eq!(read, Ok(Some(png("shot"))), "{wayland:?}");
+            assert_eq!(read, Ok(Some(IMAGE.to_vec())), "{wayland:?}");
             assert_eq!(asked[asked.len() - 2..], [X_LIST, X_FETCH]);
         }
     }
@@ -352,10 +317,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn linux_takes_no_image_from_a_clipboard_that_lists_no_png() {
-        let shot = puts_png("shot");
-        let x = [(X_LIST, "echo image/png"), (X_FETCH, &*shot)];
+        let x = [(X_LIST, "echo image/png"), (X_FETCH, PUTS_IMAGE)];
         let text = "printf 'text/plain\nimage/pngx\nUTF8_STRING\n'";
-        let wayland = [&[(WL_LIST, text), (WL_FETCH, &*shot)], &x[..]].concat();
+        let wayland = [&[(WL_LIST, text), (WL_FETCH, PUTS_IMAGE)], &x[..]].concat();
         assert_eq!(
             read_with("linux", &wayland),
             (Ok(None), vec![WL_LIST.to_owned()])
@@ -411,8 +375,7 @@ mod tests {
                 "Could not read the clipboard: {program} was stopped, because the read took longer than 5 seconds"
             ))
         };
-        let shot = puts_png("shot");
-        let x = [(X_LIST, "echo image/png"), (X_FETCH, &*shot)];
+        let x = [(X_LIST, "echo image/png"), (X_FETCH, PUTS_IMAGE)];
         let listed = (WL_LIST, "echo image/png");
         assert_eq!(
             read_with("linux", &[&[(WL_LIST, HANGS)], &x[..]].concat()),
