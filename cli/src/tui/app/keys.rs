@@ -1300,7 +1300,6 @@ mod tests {
         }
     }
 
-    /// Words of a marker that were typed name nothing.
     #[tokio::test]
     async fn a_typed_marker_is_sent_as_typed() {
         let (mut app, convo, ws) = mk_live_ws();
@@ -1422,7 +1421,6 @@ mod tests {
         typ(&mut app, "see ");
         ctrl_v(&mut app, Ok(Some(png("a"))));
         ctrl_v(&mut app, Ok(Some(png("b"))));
-        // A folder where the second file goes.
         let blocker = ws.path().join(path_of("b"));
         std::fs::create_dir_all(&blocker).unwrap();
         app.on_term_event(k(KeyCode::Enter));

@@ -6,18 +6,18 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-// How long reading the clipboard may take. A reader waits for the program that
-// owns the clipboard, which may hang, and the UI waits with it.
+/// How long reading the clipboard may take. A reader waits for the program that
+/// owns the clipboard, which may hang, and the UI waits with it.
 const READ_LIMIT: Duration = Duration::from_secs(5);
 
-// JavaScript for `osascript`: write the clipboard's image to stdout as a PNG,
-// or nothing when it holds none. A copied file counts as none, so that a
-// picture beside it, such as its icon, is not taken for the image in it.
+/// JavaScript for `osascript`: write the clipboard's image to stdout as a PNG,
+/// or nothing when it holds none. A copied file counts as none, so that a
+/// picture beside it, such as its icon, is not taken for the image in it.
 const SCRIPT: &str = include_str!("clipboard_image.js");
 
-// Programs that read a Linux clipboard, in the order they are asked. The types
-// are listed first: asked for a PNG, `xclip` can hand over text or a copied
-// file's path as if it were one.
+/// Programs that read a Linux clipboard, in the order they are asked. The types
+/// are listed first: asked for a PNG, `xclip` can hand over text or a copied
+/// file's path as if it were one.
 const LINUX_READERS: [Reader; 2] = [
     Reader {
         program: "wl-paste",
@@ -221,18 +221,19 @@ fn stdout_of(ran: io::Result<Output>) -> Result<Vec<u8>, Failure> {
 mod tests {
     use super::*;
 
-    /// What the reading programs give out for an image here, and the script
-    /// that does it. No byte of it is text.
+    /// What the reading programs give out for an image here. It is not UTF-8,
+    /// so a read that takes it for text would change it.
     #[cfg(unix)]
     const IMAGE: &[u8] = b"\x89\xff\0\x1a";
+    /// The script that writes [`IMAGE`] to stdout.
     #[cfg(unix)]
     const PUTS_IMAGE: &str = r"printf '\211\377\000\032'";
     #[cfg(unix)]
     const HANGS: &str = "sleep 60";
-    // The limit of a program that hangs, and of one that answers, which a busy
-    // machine may slow down.
+    /// The limit of a program that hangs.
     #[cfg(unix)]
     const SHORT: Duration = Duration::from_millis(200);
+    /// The limit of a program that answers, which a busy machine may slow down.
     #[cfg(unix)]
     const LONG: Duration = Duration::from_secs(120);
 

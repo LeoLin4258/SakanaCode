@@ -28,7 +28,7 @@ const PASTE_BLOCK_LINES: usize = 10;
 enum Pasted {
     /// A large text.
     Text(String),
-    /// The path of an image.
+    /// The path of an image, written as it is sent.
     Image(String),
 }
 
@@ -856,8 +856,7 @@ mod tests {
         assert_eq!(shown(&c), "see |");
     }
 
-    /// `|` stands for the image. What is sent for the text beside it is what
-    /// was typed, and so is the whitespace that is there already.
+    /// `|` stands for the image.
     #[test]
     fn a_space_keeps_the_path_of_an_image_apart_from_a_word() {
         for (draft, sent) in [
@@ -876,7 +875,7 @@ mod tests {
             assert_eq!(c.expanded(), sent);
         }
 
-        // Large texts, which touch their neighbors as they always did.
+        // No space goes between a large text and a typed word.
         let lines = "line\n".repeat(PASTE_BLOCK_LINES + 1);
         let word = "x".repeat(PASTE_BLOCK_CHARS + 1);
         let mut c = at("a|b");
@@ -970,8 +969,6 @@ mod tests {
         }
     }
 
-    /// Random drafts of typing, pastes, images, cursor moves, deletions and
-    /// undo are sent as a model that keeps the same pieces in a list says.
     #[test]
     fn random_drafts_are_sent_as_a_list_of_the_same_pieces_would_be() {
         const DRAFTS: usize = 300;

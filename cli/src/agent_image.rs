@@ -248,7 +248,6 @@ mod tests {
         }
     }
 
-    /// The numbers in the reason are what the user can act on.
     #[test]
     fn an_image_that_the_tool_refuses_is_refused_with_the_reason() {
         let mut large = fixture::png("a");

@@ -163,8 +163,7 @@ impl Runtime {
 
     /// Wait for the next event and fold it; then drain whatever the core has
     /// already queued, so a token burst costs ONE repaint instead of one per
-    /// token (the flood shows as tearing mid-stream). The drain is left for
-    /// the next call when the event asked for a request.
+    /// token (the flood shows as tearing mid-stream).
     async fn pump(&mut self) -> Flow {
         // Middleware publishes commands asynchronously after the session
         // starts. Refresh before handling input so a completed list is

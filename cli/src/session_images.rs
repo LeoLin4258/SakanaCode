@@ -105,7 +105,8 @@ fn write_whole(file: &Path, bytes: &[u8]) -> Result<()> {
 ///
 /// # Errors
 ///
-/// When an image is there but cannot be copied.
+/// When the images of the source cannot be listed, or one that `text` names
+/// cannot be copied.
 pub fn fork(cwd: &Path, source_id: &str, id: &str, text: &mut String) -> Result<()> {
     let (from, to) = (dir(source_id), dir(id));
     if !text.contains(&from) {
@@ -171,7 +172,6 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let [a, b, c] = ["a", "b", "c"].map(|tag| image(fixture::png(tag)));
         save(ws.path(), &[&a]).unwrap();
-        // A folder where the last file goes.
         fs::create_dir(ws.path().join(c.path())).unwrap();
         assert!(save(ws.path(), &[&a, &b, &c]).is_err());
         assert!(ws.path().join(a.path()).is_file());

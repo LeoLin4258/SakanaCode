@@ -137,7 +137,6 @@ mod tests {
         images.map(|image| &text[image.at]).collect()
     }
 
-    /// Each path is found as it is written, and nothing around it.
     #[test]
     fn every_form_a_terminal_pastes_names_the_image() {
         let folder = folder();
