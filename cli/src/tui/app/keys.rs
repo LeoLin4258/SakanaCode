@@ -4,7 +4,7 @@
 //! [`Composer`](super::composer::Composer), and slash lines run through the
 //! `slash` module.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use sakanacode_core::session::client::UserInputOptions;
@@ -80,6 +80,17 @@ fn control_key(key: KeyEvent) -> KeyEvent {
         _ => return key,
     };
     KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// Spell the resolved path `file` with the unresolved name of the folder `home`.
+///
+/// A `file` that is not in that folder comes back as it is.
+fn by_name_of_home(file: PathBuf, home: &Path) -> PathBuf {
+    let named = home.canonicalize().ok().and_then(|real| {
+        let below = file.strip_prefix(real).ok()?;
+        Some(home.join(below))
+    });
+    named.unwrap_or(file)
 }
 
 impl App {
@@ -318,9 +329,6 @@ impl App {
 
     /// Whether the permission mode lets the agent read `file`, an absolute path
     /// without `..`.
-    ///
-    /// This can be `false` for a file that the agent may read, such as one in a
-    /// home folder that is itself a symlink.
     fn agent_may_read(&self, file: &Path) -> bool {
         let allows = |cwd: &Path, file: &Path| {
             policy_for(self.mode, cwd, self.allow_network).check_read(file)
@@ -329,6 +337,14 @@ impl App {
         // the path, and then the file behind it against the real workspace.
         let real = self.cwd.canonicalize().and_then(|cwd| {
             let file = file.canonicalize()?;
+            // `check_read` goes by the unresolved name of the home folder. A
+            // resolved path has another one when that folder is a symlink, and
+            // always on Windows, where it starts with `\\?\`. `core` takes the
+            // name from `dirs::home_dir`, on Unix the same lookup as this one.
+            let file = match std::env::home_dir() {
+                Some(home) => by_name_of_home(file, &home),
+                None => file,
+            };
             Ok(allows(&cwd, &file))
         });
         allows(&self.cwd, file) && real.unwrap_or(false)
@@ -1463,6 +1479,84 @@ mod tests {
                 assert_eq!(copy.unwrap(), png("a"));
             } else {
                 assert_eq!(received(&convo).await, pasted, "{link}");
+                assert_eq!(written(&ws), [""; 0]);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resolved_path_in_the_home_folder_goes_by_the_name_of_that_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", root.join("home")).unwrap();
+        for (home, file, named) in [
+            ("home", "real/Desktop/a.png", "home/Desktop/a.png"),
+            ("home", "real/.aws/a.png", "home/.aws/a.png"),
+            ("home", "elsewhere/a.png", "elsewhere/a.png"),
+            ("home", "real2/a.png", "real2/a.png"),
+            ("real", "real/a.png", "real/a.png"),
+            ("missing", "real/a.png", "real/a.png"),
+        ] {
+            assert_eq!(
+                by_name_of_home(root.join(file), &root.join(home)),
+                root.join(named)
+            );
+        }
+    }
+
+    /// The policy asks the environment for the home folder, which all tests of
+    /// a process share. So this one runs again in a process with its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn with_a_link_as_home_only_an_image_that_the_agent_may_not_read_is_copied() {
+        const HOME_IS_A_LINK: &str = "SAKANA_TEST_HOME_IS_A_LINK";
+        if std::env::var_os(HOME_IS_A_LINK).is_none() {
+            let folder = tempfile::tempdir().unwrap();
+            let [real, home] = ["real", "home"].map(|name| folder.path().join(name));
+            std::fs::create_dir(&real).unwrap();
+            std::os::unix::fs::symlink(&real, &home).unwrap();
+            let thread = std::thread::current();
+            let again = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", thread.name().unwrap()])
+                .env("HOME", &home)
+                .env(HOME_IS_A_LINK, "1")
+                .output()
+                .unwrap();
+            let shown = String::from_utf8_lossy(&again.stdout);
+            assert!(shown.contains("1 passed"), "{shown}");
+            return;
+        }
+
+        let home = std::env::home_dir().unwrap();
+        let real = home.canonicalize().unwrap();
+        for dir in ["Desktop", ".aws"] {
+            std::fs::create_dir(home.join(dir)).unwrap();
+            write_files(&home.join(dir));
+        }
+        let elsewhere = tempfile::tempdir().unwrap();
+        write_files(elsewhere.path());
+        std::os::unix::fs::symlink(elsewhere.path(), home.join("out")).unwrap();
+        std::os::unix::fs::symlink(home.join(".aws"), home.join("secret")).unwrap();
+        for (dir, copied) in [
+            (home.join("Desktop"), false),
+            (home.join(".aws"), true),
+            (home.join("secret"), true),
+            (home.join("out"), true),
+            // The agent's tool knows the home folder by its name only.
+            (real.join("Desktop"), true),
+        ] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let pasted = format!("{}/a.png", dir.display());
+            paste(&mut app, &pasted);
+            assert_eq!(app.composer.text, "[Image #1]", "{pasted}");
+            app.on_term_event(k(KeyCode::Enter));
+            if copied {
+                assert_eq!(received(&convo).await, path_of("a"), "{pasted}");
+                assert_eq!(written(&ws), [path_of("a")]);
+            } else {
+                assert_eq!(received(&convo).await, pasted);
                 assert_eq!(written(&ws), [""; 0]);
             }
         }
