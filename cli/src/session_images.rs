@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -136,7 +136,8 @@ pub fn fork(cwd: &Path, id: &str, text: &mut String) -> Result<()> {
             if text.contains(&path) && image.file_type()?.is_file() {
                 let copy = format!("{to}/{name}");
                 fs::create_dir_all(cwd.join(&to))?;
-                fs::copy(image.path(), cwd.join(&copy)).with_context(|| format!("copy {path}"))?;
+                copy_regular(&image.path(), &cwd.join(&copy))
+                    .with_context(|| format!("copy {path}"))?;
                 copies.push((path, copy));
             }
         }
@@ -145,6 +146,33 @@ pub fn fork(cwd: &Path, id: &str, text: &mut String) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Copy the regular file `from` to `to`, with its permissions.
+///
+/// On Unix a symlink in place of `from` is an error, like anything else that
+/// is no regular file.
+fn copy_regular(from: &Path, to: &Path) -> io::Result<()> {
+    let mut options = fs::File::options();
+    options.read(true);
+    // Another process may have swapped the file since it was listed. Without
+    // `O_NONBLOCK`, a FIFO would make the open wait for a writer.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let mut from = options.open(from)?;
+    let meta = from.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    let mut to = fs::File::create(to)?;
+    to.set_permissions(meta.permissions())?;
+    io::copy(&mut from, &mut to).map(drop)
 }
 
 /// The folders of session images that `text` names, relative to the workspace.
@@ -195,5 +223,28 @@ mod tests {
         let folder = ws.path().join(a.path());
         let names = fs::read_dir(folder.parent().unwrap()).unwrap();
         assert_eq!(names.count(), 3, "no file of a write is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_regular_file_is_copied_and_it_keeps_its_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let ws = tempfile::tempdir().unwrap();
+        let [file, link, folder, copy] =
+            ["file", "link", "folder", "copy"].map(|name| ws.path().join(name));
+        fs::write(&file, "private").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&file, &link).unwrap();
+        fs::create_dir(&folder).unwrap();
+        for other in [link, folder] {
+            assert!(copy_regular(&other, &copy).is_err(), "{other:?}");
+            assert!(!copy.exists(), "{other:?}");
+        }
+
+        copy_regular(&file, &copy).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"private");
+        let mode = fs::metadata(&copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }
