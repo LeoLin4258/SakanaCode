@@ -1243,21 +1243,29 @@ mod tests {
         assert_eq!(written(&ws), [""; 0]);
     }
 
-    /// The path starts with the workspace and leads out of it.
+    /// The path starts with a folder that the agent may read, and leads out of
+    /// it.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_path_that_leads_out_of_the_workspace_is_sent_as_the_path_of_a_copy() {
-        let (mut app, convo, ws) = mk_live_ws();
-        let (_, folder) = outside(&app);
-        assert_eq!(folder.path().parent(), ws.path().parent());
-        let name = folder.path().file_name().unwrap().display();
-        paste(
-            &mut app,
-            &format!("{}/../{name}/a.png", ws.path().display()),
-        );
-        app.on_term_event(k(KeyCode::Enter));
-        assert_eq!(received(&convo).await, path_of("a"));
-        assert_eq!(written(&ws), [path_of("a")]);
+    async fn a_path_that_leads_out_by_its_dots_is_sent_as_the_path_of_a_copy() {
+        for from_home in [false, true] {
+            let (mut app, convo, ws) = mk_live_ws();
+            let (dir, folder) = outside(&app);
+            let pasted = if from_home {
+                let home = std::env::var("HOME").unwrap();
+                let to_root = "/..".repeat(Path::new(&home).components().count() - 1);
+                format!("{home}{to_root}{dir}/a.png")
+            } else {
+                assert_eq!(folder.path().parent(), ws.path().parent());
+                let name = folder.path().file_name().unwrap().display();
+                format!("{}/../{name}/a.png", ws.path().display())
+            };
+            paste(&mut app, &pasted);
+            assert_eq!(app.composer.text, "[Image #1]", "{pasted}");
+            app.on_term_event(k(KeyCode::Enter));
+            assert_eq!(received(&convo).await, path_of("a"), "{pasted}");
+            assert_eq!(written(&ws), [path_of("a")]);
+        }
     }
 
     #[tokio::test]

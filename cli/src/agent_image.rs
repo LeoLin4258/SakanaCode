@@ -6,7 +6,6 @@
 //! same rules here, before the composer shows a marker for it.
 
 use std::fmt;
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
@@ -14,10 +13,12 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use sakanacode_core::tools::media::{self, Reject};
 
+use crate::pathutils::open_regular;
+
 /// The longest image that is checked. A longer one is refused unread.
-// It only keeps a huge file out of memory, and refuses no image that the agent
-// can open. `core` keeps its own limit private, as
-// `constants::tool::image::MAX_DECODED_BYTES`, and it is a fraction of this.
+// This only keeps a huge file out of memory. It refuses no image that the agent
+// can open: the limit of `core` is far below. The CLI cannot name that limit,
+// `constants::tool::image::MAX_DECODED_BYTES`, because it is private to `core`.
 const MAX_CHECKED_BYTES: u64 = 32 * MIB;
 const MIB: u64 = 1024 * 1024;
 
@@ -139,23 +140,6 @@ fn type_of(head: &[u8]) -> Option<(&'static str, &'static str)> {
 /// The reason to refuse an image of `len` bytes for its size.
 fn too_large(len: u64) -> String {
     format!("{:.1} MiB is too large", len as f64 / MIB as f64)
-}
-
-/// Open the regular file at `path`. `None` for anything else, and for a file
-/// that cannot be opened.
-fn open_regular(path: &Path) -> Option<File> {
-    // Asked before the open too: opening a device can set something off.
-    if !path.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut options = File::options();
-    options.read(true);
-    // The file may have been swapped since. A FIFO would make the open wait
-    // for a writer, and the UI with it.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = options.open(path).ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
 }
 
 /// Images for tests across this crate.
@@ -291,7 +275,7 @@ mod tests {
         let path = dir.path().join("huge.png");
         std::fs::write(&path, fixture::png("a")).unwrap();
         // A hole, so nothing of this size is on disk.
-        let file = File::options().write(true).open(&path).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_len(2048 * MIB).unwrap();
         assert!(is_image_file(&path));
         assert_eq!(

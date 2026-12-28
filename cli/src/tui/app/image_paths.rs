@@ -41,9 +41,10 @@ pub(super) fn find(text: &str) -> Vec<PastedPath> {
     images
 }
 
-/// Whether `pasted` is the absolute path of an image file. A relative path is
-/// more often a file to work on than a picture to look at.
+/// Whether `pasted` is the absolute path of an image file.
 fn is_image(pasted: &PastedPath) -> bool {
+    // A relative path is more often a file to work on than a picture to look
+    // at.
     let path = Path::new(&pasted.path);
     path.is_absolute() && agent_image::is_image_file(path)
 }
