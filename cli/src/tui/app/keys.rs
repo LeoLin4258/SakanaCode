@@ -4,8 +4,6 @@
 //! [`Composer`](super::composer::Composer), and slash lines run through the
 //! `slash` module.
 
-use std::path::Path;
-
 use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use sakanacode_core::session::client::UserInputOptions;
 use sakanacode_core::transcript::new_session_id;
@@ -16,7 +14,6 @@ use super::op::{Operation, TurnState};
 use super::slash;
 use super::{image_paths, App, Block, Request};
 use crate::agent_image::AgentImage;
-use crate::pathutils::normalize_path;
 use crate::session_images::{self, SessionImage};
 use crate::spawn::policy_for;
 
@@ -296,22 +293,21 @@ impl App {
         }
         let policy = policy_for(self.mode, &self.cwd, self.allow_network);
         let mut images = Vec::new();
-        for file in files {
-            let path = Path::new(&file.path);
-            let image = match AgentImage::read(path) {
+        for (at, file) in files {
+            let image = match AgentImage::read(&file) {
                 Ok(image) => image,
                 Err(why) => {
                     self.composer.paste(text);
-                    self.note(format!("· The agent cannot open {}: {why}", file.path));
+                    self.note(format!("· The agent cannot open {}: {why}", file.display()));
                     return;
                 }
             };
             // The path alone is judged. The agent's tool also refuses a
             // symlink that leads out of what it may read, and such a one gets
             // no copy here.
-            let readable = policy.check_read(&normalize_path(path));
+            let readable = policy.check_read(&file);
             let copy = (!readable).then(|| SessionImage::new(&self.session_id, image));
-            images.push((file.at, copy));
+            images.push((at, copy));
         }
         let images: Vec<_> = images
             .into_iter()
@@ -579,6 +575,7 @@ mod tests {
     use crate::cli::PermissionMode;
     use sakanacode_core::session::client::Conversation;
     use sakanacode_core::transcript::{self, Record};
+    use std::path::Path;
 
     #[tokio::test]
     async fn typing_builds_buffer_and_moves_cursor() {
@@ -1274,6 +1271,48 @@ mod tests {
             app.on_term_event(k(KeyCode::Enter));
             assert_eq!(received(&convo).await, path_of("a"), "{pasted}");
             assert_eq!(written(&ws), [path_of("a")]);
+        }
+    }
+
+    /// The agent's tool takes a `..` by the text. The system follows the link
+    /// before it, and opens another file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dots_behind_a_link_name_the_file_that_the_tool_opens() {
+        let too_large = fixture::png_sized(3024, 1964);
+        for (tool_opens, system_opens, shown) in [
+            (None, Some(png("other")), None),
+            (Some(png("a")), None, Some("[Image #1]")),
+            (Some(png("a")), Some(png("other")), Some("[Image #1]")),
+            (Some(png("a")), Some(too_large), Some("[Image #1]")),
+        ] {
+            for readable in [true, false] {
+                let (mut app, convo, ws) = mk_live_ws();
+                let (_, folder) = outside(&app);
+                let elsewhere = tempfile::tempdir().unwrap();
+                std::fs::create_dir(elsewhere.path().join("sub")).unwrap();
+                let dir = if readable { ws.path() } else { folder.path() };
+                std::os::unix::fs::symlink(elsewhere.path().join("sub"), dir.join("link")).unwrap();
+                for (dir, content) in [(dir, &tool_opens), (elsewhere.path(), &system_opens)] {
+                    if let Some(content) = content {
+                        std::fs::write(dir.join("dots.png"), content).unwrap();
+                    }
+                }
+
+                let pasted = format!("{}/link/../dots.png", dir.display());
+                paste(&mut app, &pasted);
+                assert_eq!(app.composer.text, shown.unwrap_or(&pasted));
+                assert_eq!(notes(&app), [""; 0]);
+                app.on_term_event(k(KeyCode::Enter));
+                if shown.is_some() && !readable {
+                    assert_eq!(received(&convo).await, path_of("a"));
+                    let copy = std::fs::read(ws.path().join(path_of("a")));
+                    assert_eq!(copy.unwrap(), png("a"));
+                } else {
+                    assert_eq!(received(&convo).await, pasted);
+                    assert_eq!(written(&ws), [""; 0]);
+                }
+            }
         }
     }
 

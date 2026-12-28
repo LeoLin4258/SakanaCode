@@ -5,48 +5,54 @@
 //! by hand arrives the same way.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::agent_image;
+use crate::agent_image::is_image_file;
+use crate::pathutils::normalize_path;
 
 /// A path in a pasted text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PastedPath {
+struct PastedPath {
     /// The bytes of the text it is written at, with its quotes and escapes.
-    pub(super) at: Range<usize>,
+    at: Range<usize>,
     /// What it reads as, without them.
-    pub(super) path: String,
+    path: String,
 }
 
-/// The image files that `text` names, in order.
+/// The image files that `text` names, in order: the bytes of the text that
+/// each is written at, and the file that the agent's tool opens for it.
 ///
 /// Empty unless `text` is nothing but absolute paths, each of a file of a type
 /// that the agent opens as an image.
-pub(super) fn find(text: &str) -> Vec<PastedPath> {
+pub(super) fn find(text: &str) -> Vec<(Range<usize>, PathBuf)> {
     let mut images = Vec::new();
     let mut start = 0;
     for line in text.split('\n') {
         let named = readings(line, !cfg!(windows))
             .into_iter()
-            .find(|paths| paths.iter().all(is_image));
-        let Some(paths) = named else {
+            .find_map(|paths| paths.into_iter().map(image).collect::<Option<Vec<_>>>());
+        let Some(named) = named else {
             return Vec::new();
         };
-        images.extend(paths.into_iter().map(|PastedPath { at, path }| {
-            let at = start + at.start..start + at.end;
-            PastedPath { at, path }
-        }));
+        images.extend(
+            named
+                .into_iter()
+                .map(|(at, file)| (start + at.start..start + at.end, file)),
+        );
         start += line.len() + 1;
     }
     images
 }
 
-/// Whether `pasted` is the absolute path of an image file.
-fn is_image(pasted: &PastedPath) -> bool {
+/// Where `pasted` is written and the image file it names, or `None` unless it
+/// is the absolute path of one.
+fn image(pasted: PastedPath) -> Option<(Range<usize>, PathBuf)> {
+    // The agent's tool resolves a `..` by the text as well. Behind a symlink
+    // the system would open another file.
+    let file = normalize_path(Path::new(&pasted.path));
     // A relative path is more often a file to work on than a picture to look
     // at.
-    let path = Path::new(&pasted.path);
-    path.is_absolute() && agent_image::is_image_file(path)
+    (file.is_absolute() && is_image_file(&file)).then_some((pasted.at, file))
 }
 
 /// The lists of paths `line` can mean, likeliest first: one path as it is,
@@ -134,7 +140,7 @@ mod tests {
     /// What `text` holds where it names an image.
     fn found(text: &str) -> Vec<&str> {
         let images = find(text).into_iter();
-        images.map(|image| &text[image.at]).collect()
+        images.map(|(at, _)| &text[at]).collect()
     }
 
     #[test]
