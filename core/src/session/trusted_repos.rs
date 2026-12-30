@@ -6,8 +6,8 @@
 //! first.
 //!
 //! Consent is remembered as a *signature*: the project path and the SHA-256 of
-//! the concatenated prompt contents. Editing a prompt changes the hash, so the
-//! next session asks again.
+//! the prompt files' paths and contents. Editing, moving, or renaming a prompt
+//! changes the hash, so the next session asks again.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -92,8 +92,8 @@ fn is_signature_trusted(signature: &str) -> bool {
 /// Compute the signature of `cwd`'s repository-specific prompts.
 ///
 /// Returns `None` when the project has no prompt file. The signature is
-/// `"{path}\t{hash}"`, where the hash covers the files' contents concatenated
-/// in path order.
+/// `"{path}\t{hash}"`, where the hash covers each file's path under `cwd` and
+/// its contents, in path order.
 fn repo_signature(cwd: &Path) -> Option<String> {
     // Canonicalize so `.`, `..`, and symlinks to the same project produce one
     // signature instead of asking the user again.
@@ -104,7 +104,14 @@ fn repo_signature(cwd: &Path) -> Option<String> {
     for path in paths {
         match std::fs::read(&path) {
             Ok(bytes) => {
-                hasher.update(bytes);
+                // Which file holds a text decides whether it is loaded, and a
+                // skill's folder name reaches the model. The lengths keep two
+                // ways to split the same bytes apart.
+                let name = path.strip_prefix(&cwd).unwrap_or(&path);
+                for part in [name.as_os_str().as_encoded_bytes(), bytes.as_slice()] {
+                    hasher.update(part.len().to_le_bytes());
+                    hasher.update(part);
+                }
                 found = true;
             }
             Err(error) => log::warn!(
