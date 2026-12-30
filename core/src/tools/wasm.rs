@@ -2089,6 +2089,18 @@ tools = ["get_weather"]
         assert!(err.to_string().contains("non-empty provider"), "{err:#}");
     }
 
+    /// A module's vault namespace is its name, and the host keeps its own
+    /// API key in the namespace `system`.
+    #[test]
+    fn a_module_cannot_take_the_hosts_vault_namespace() {
+        let named = |name: &str| VALID.replace("@example/weather", name);
+
+        let err = WasmToolManifest::from_toml_str(&named("system")).unwrap_err();
+        assert!(err.to_string().contains("reserved"), "{err:#}");
+        assert!(WasmToolManifest::from_toml_str(&named("system-tools")).is_ok());
+        assert!(WasmToolManifest::from_toml_str(&named("@example/system")).is_ok());
+    }
+
     #[test]
     fn auth_with_duplicate_provider_fails() {
         let bad = format!("{VALID}{AUTH_BLOCK}{AUTH_BLOCK}");
