@@ -376,6 +376,21 @@ impl WasmToolManifest {
         }
         Ok(())
     }
+
+    /// Refuse the name under which the host keeps its own credentials.
+    fn validate_name(&self) -> Result<(), ManifestError> {
+        // The name is the module's vault namespace (`HostState::module_id`),
+        // so this one would read and replace the host's own API key.
+        if self.name() == crate::credentials::SYSTEM_NAMESPACE {
+            return Err(ManifestError::InvalidToolDef {
+                reason: format!(
+                    "the module name {:?} is reserved for the host's credentials",
+                    self.name()
+                ),
+            });
+        }
+        Ok(())
+    }
 }
 
 impl WasmManifest for WasmToolManifest {
@@ -390,6 +405,7 @@ impl WasmManifest for WasmToolManifest {
     fn validate(&self) -> Result<(), ManifestError> {
         self.header().validate()?;
         self.validate_api()?;
+        self.validate_name()?;
         if self.tools.is_empty() {
             return Err(ManifestError::InvalidToolDef {
                 reason: "no tool declared".to_owned(),
